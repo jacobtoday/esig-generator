@@ -17,6 +17,9 @@ const PERSON_KEYS = ['name', 'title', 'department', 'company', 'phone', 'mobile'
   'social_tiktok', 'social_pinterest', 'social_whatsapp'];
 const ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{2,50}$/;
+const RESERVED = new Set(['admin', 'api', 'c', 'i', 'icons', 'healthz', 'static', 'assets', 'login', 'favicon.ico', 'robots.txt']);
+const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+const validSlug = (s) => SLUG_RE.test(s) && !RESERVED.has(s);
 
 function b64u(buf) { return Buffer.from(buf).toString('base64url'); }
 function newId() { return crypto.randomBytes(12).toString('base64url'); }
@@ -124,6 +127,9 @@ function createApp(pool, cfg) {
       id TEXT PRIMARY KEY, client_id INT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, data BYTEA NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
     await pool.query('CREATE INDEX IF NOT EXISTS people_client_idx ON people(client_id)');
+    await pool.query('ALTER TABLE people ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false');
+    await pool.query('ALTER TABLE clients ADD COLUMN IF NOT EXISTS domain TEXT');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS clients_domain_idx ON clients(domain) WHERE domain IS NOT NULL');
     await pool.query(`CREATE TABLE IF NOT EXISTS audit (
       id SERIAL PRIMARY KEY, client_id INT NOT NULL, person_id INT, person_name TEXT NOT NULL DEFAULT '',
       actor TEXT NOT NULL, action TEXT NOT NULL, changes JSONB NOT NULL DEFAULT '{}', ip TEXT NOT NULL DEFAULT '',
@@ -151,6 +157,7 @@ function createApp(pool, cfg) {
 
   // ---------- public: health, icons, images, pages ----------
   app.get('/healthz', (req, res) => res.json({ ok: true }));
+  app.get('/favicon.ico', (req, res) => res.status(204).end());
 
   app.get('/icons/:name.png', (req, res) => {
     const b = ICON_BUFFERS[req.params.name];
@@ -171,7 +178,24 @@ function createApp(pool, cfg) {
     res.set({ 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' });
     res.sendFile(path.join(__dirname, 'index.html'));
   };
-  app.get(['/', '/admin', '/admin/*splat', '/c/:slug'], page);
+  // Custom domains: a hostname mapped to a client serves that client's portal at its root
+  const hostCache = new Map();
+  const clientForHost = async (req) => {
+    const host = String(req.hostname || '').toLowerCase();
+    if (!host) return null;
+    const hit = hostCache.get(host);
+    if (hit && hit.exp > Date.now()) return hit.client;
+    const r = await pool.query('SELECT id, slug FROM clients WHERE domain=$1', [host]);
+    const client = r.rows[0] || null;
+    hostCache.set(host, { client, exp: Date.now() + 30 * 1000 });
+    return client;
+  };
+  app.get('/api/host', wrap(async (req, res) => { const c = await clientForHost(req); res.json(c ? { slug: c.slug } : {}); }));
+  app.get(['/admin', '/admin/*splat'], wrap(async (req, res) => {
+    if (await clientForHost(req)) return res.status(404).send('Not found');
+    page(req, res);
+  }));
+  app.get(['/', '/c/:slug'], page);
 
   // ---------- shared data ops ----------
   const getClientBySlug = async (slug) => {
@@ -183,8 +207,8 @@ function createApp(pool, cfg) {
     return r.rows[0] || null;
   };
   const listPeople = async (cid) => {
-    const r = await pool.query('SELECT id, data, updated_at FROM people WHERE client_id=$1 ORDER BY id', [cid]);
-    return r.rows.map((p) => ({ id: p.id, data: p.data, updated_at: p.updated_at }));
+    const r = await pool.query('SELECT id, data, updated_at, locked FROM people WHERE client_id=$1 ORDER BY id', [cid]);
+    return r.rows.map((p) => ({ id: p.id, data: p.data, updated_at: p.updated_at, locked: p.locked }));
   };
   const perm = (client, key) => !(client.design && client.design.perm && client.design.perm[key] === false);
   const cleanPerson = (input, existing) => {
@@ -195,6 +219,44 @@ function createApp(pool, cfg) {
     if (existing) { if (existing.photo) out.photo = existing.photo; if (existing.photoRound) out.photoRound = existing.photoRound; }
     return out;
   };
+  // ---------- field restrictions (enforced for client writes; admin is exempt) ----------
+  const fieldRules = (design) => { const m = {}; ((design && design.fields) || []).forEach((f) => { if (f && f.key) m[f.key] = f; }); return m; };
+  const optsOf = (f) => String((f && f.opts) || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  const domainsOf = (f) => String((f && f.domain) || '').split(/[,\s]+/).map((x) => x.replace(/^@/, '').toLowerCase()).filter(Boolean);
+  const missingRequired = (design, data) => {
+    const out = [];
+    for (const [k, f] of Object.entries(fieldRules(design))) {
+      if (k !== 'name' && !f.on) continue;
+      if ((k === 'name' || f.req) && !(String(data[k] || '').trim() || String(f.def || '').trim())) out.push(f.label || k);
+    }
+    return out;
+  };
+  const writePerson = (client, input, existing, actor) => {
+    const data = cleanPerson(input, existing), errors = {};
+    if (actor !== 'client') return { data, errors };
+    const rules = fieldRules(client.design), items = (client.design.socials && client.design.socials.items) || {}, old = existing || {};
+    for (const k of PERSON_KEYS) {
+      const f = rules[k];
+      let allowed;
+      if (k.startsWith('social_')) { const c = items[k.slice(7)]; allowed = !!(c && c.on && c.perPerson); }
+      else allowed = !!f && (f.on || k === 'name') && (f.mode || 'edit') === 'edit';
+      if (!allowed) { data[k] = old[k] || ''; continue; }
+      if (!f) continue;
+      const v = data[k];
+      if (v === (old[k] || '')) continue;
+      const keep = (msg) => { errors[k] = msg; data[k] = old[k] || ''; };
+      const max = +f.max || 0;
+      if (max && v.length > max) { keep('Max ' + max + ' characters'); continue; }
+      const opts = optsOf(f);
+      if (opts.length && v && !opts.includes(v)) { keep('Choose one of the listed options'); continue; }
+      if (k === 'email' && v) {
+        const ds = domainsOf(f);
+        if (ds.length && !ds.includes((v.split('@')[1] || '').toLowerCase())) keep('Email must end with ' + ds.map((d) => '@' + d).join(' or '));
+      }
+    }
+    return { data, errors };
+  };
+
   // ---------- audit log ----------
   const trunc = (v) => { const t = typeof v === 'string' ? v : JSON.stringify(v === undefined ? '' : v); return t.length > 120 ? t.slice(0, 117) + '...' : t; };
   const audit = async (client, e) => {
@@ -242,25 +304,27 @@ function createApp(pool, cfg) {
 
   const peopleOps = {
     async create(client, body, ctx) {
-      const data = cleanPerson(body && body.data);
-      const r = await pool.query('INSERT INTO people(client_id, data) VALUES($1,$2) RETURNING id, data, updated_at', [client.id, data]);
+      const data = writePerson(client, body && body.data, {}, ctx.actor).data;
+      const r = await pool.query('INSERT INTO people(client_id, data) VALUES($1,$2) RETURNING id, data, updated_at, locked', [client.id, data]);
       await audit(client, { personId: r.rows[0].id, personName: data.name, actor: ctx.actor, action: 'person.create', ip: ctx.ip });
       return r.rows[0];
     },
     async update(client, pid, body, ctx) {
-      const cur = await pool.query('SELECT data FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
+      const cur = await pool.query('SELECT data, locked FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
       if (!cur.rows.length) return null;
+      if (ctx.actor === 'client' && cur.rows[0].locked) return { locked: true };
       const old = cur.rows[0].data;
-      const data = cleanPerson(body && body.data, old);
+      const { data, errors } = writePerson(client, body && body.data, old, ctx.actor);
       const changes = {};
       for (const k of PERSON_KEYS) if ((old[k] || '') !== (data[k] || '')) changes[k] = [old[k] || '', data[k] || ''];
-      const r = await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2 AND client_id=$3 RETURNING id, data, updated_at', [data, pid, client.id]);
+      const r = await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2 AND client_id=$3 RETURNING id, data, updated_at, locked', [data, pid, client.id]);
       if (Object.keys(changes).length) await auditPersonUpdate(client, pid, data.name || old.name, changes, ctx);
-      return r.rows[0];
+      return Object.assign({}, r.rows[0], { errors });
     },
     async remove(client, pid, ctx) {
-      const cur = await pool.query('SELECT data FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
+      const cur = await pool.query('SELECT data, locked FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
       if (!cur.rows.length) return false;
+      if (ctx.actor === 'client' && cur.rows[0].locked) return 'locked';
       await pool.query('DELETE FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
       await audit(client, { personId: pid, personName: cur.rows[0].data.name, actor: ctx.actor, action: 'person.delete', changes: { snapshot: cur.rows[0].data }, ip: ctx.ip });
       return true;
@@ -269,13 +333,14 @@ function createApp(pool, cfg) {
       const mime = sniffImage(buf);
       if (!mime) return { status: 400, error: 'Image must be PNG, JPG or GIF' };
       if (buf.length > 1.5 * 1024 * 1024) return { status: 400, error: 'Image too large (max 1.5MB)' };
-      const cur = await pool.query('SELECT data FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
+      const cur = await pool.query('SELECT data, locked FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
       if (!cur.rows.length) return { status: 404, error: 'Not found' };
+      if (ctx.actor === 'client' && cur.rows[0].locked) return { status: 403, error: 'This person is locked by your agency' };
       const id = newId();
       await pool.query('INSERT INTO images(id, client_id, kind, mime, data) VALUES($1,$2,$3,$4,$5)', [id, client.id, 'photo', mime, buf]);
       const data = Object.assign({}, cur.rows[0].data);
       if (variant === 'round') data.photoRound = id; else data.photo = id;
-      const r = await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2 RETURNING id, data, updated_at', [data, pid]);
+      const r = await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2 RETURNING id, data, updated_at, locked', [data, pid]);
       const last = await pool.query('SELECT action, actor, at FROM audit WHERE client_id=$1 AND person_id=$2 ORDER BY id DESC LIMIT 1', [client.id, pid]);
       const l = last.rows[0];
       if (!(l && l.action === 'person.photo' && l.actor === ctx.actor && Date.now() - new Date(l.at).getTime() < 60 * 1000))
@@ -283,11 +348,12 @@ function createApp(pool, cfg) {
       return { row: r.rows[0] };
     },
     async clearPhoto(client, pid, ctx) {
-      const cur = await pool.query('SELECT data FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
+      const cur = await pool.query('SELECT data, locked FROM people WHERE id=$1 AND client_id=$2', [pid, client.id]);
       if (!cur.rows.length) return null;
+      if (ctx.actor === 'client' && cur.rows[0].locked) return { locked: true };
       const data = Object.assign({}, cur.rows[0].data);
       delete data.photo; delete data.photoRound;
-      const r = await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2 RETURNING id, data, updated_at', [data, pid]);
+      const r = await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2 RETURNING id, data, updated_at, locked', [data, pid]);
       await audit(client, { personId: pid, personName: data.name, actor: ctx.actor, action: 'person.photo', changes: { photo: ['photo', 'removed'] }, ip: ctx.ip });
       return r.rows[0];
     },
@@ -340,16 +406,20 @@ function createApp(pool, cfg) {
 
   app.post('/api/c/:slug/people', clientAuth, json, wrap(async (req, res) => {
     if (!perm(req.client, 'add')) return res.status(403).json({ error: 'Adding people is disabled for this account' });
+    const max = +(req.client.design.perm && req.client.design.perm.maxPeople) || 0;
+    if (max) { const n = await pool.query('SELECT count(*) AS n FROM people WHERE client_id=$1', [req.client.id]); if (+n.rows[0].n >= max) return res.status(403).json({ error: 'Your plan allows ' + max + ' signatures. Contact your agency to add more.' }); }
     res.json(await peopleOps.create(req.client, req.body, { actor: 'client', ip: req.ip }));
   }));
   app.put('/api/c/:slug/people/:pid', clientAuth, json, wrap(async (req, res) => {
     const row = await peopleOps.update(req.client, +req.params.pid, req.body, { actor: 'client', ip: req.ip });
     if (!row) return res.status(404).json({ error: 'Not found' });
+    if (row.locked === true && !row.data) return res.status(403).json({ error: 'This person is locked by your agency' });
     res.json(row);
   }));
   app.delete('/api/c/:slug/people/:pid', clientAuth, wrap(async (req, res) => {
     if (!perm(req.client, 'remove')) return res.status(403).json({ error: 'Removing people is disabled for this account' });
     const ok = await peopleOps.remove(req.client, +req.params.pid, { actor: 'client', ip: req.ip });
+    if (ok === 'locked') return res.status(403).json({ error: 'This person is locked by your agency' });
     res.status(ok ? 200 : 404).json({ ok });
   }));
   app.post('/api/c/:slug/people/:pid/photo', clientAuth, rawImg, wrap(async (req, res) => {
@@ -362,6 +432,7 @@ function createApp(pool, cfg) {
     if (!perm(req.client, 'photo')) return res.status(403).json({ error: 'Photo uploads are disabled for this account' });
     const row = await peopleOps.clearPhoto(req.client, +req.params.pid, { actor: 'client', ip: req.ip });
     if (!row) return res.status(404).json({ error: 'Not found' });
+    if (row.locked === true && !row.data) return res.status(403).json({ error: 'This person is locked by your agency' });
     res.json(row);
   }));
 
@@ -394,21 +465,31 @@ function createApp(pool, cfg) {
   });
 
   app.get('/api/admin/clients', adminAuth, wrap(async (req, res) => {
-    const r = await pool.query('SELECT id, slug, name, updated_at, created_at FROM clients ORDER BY lower(name)');
-    const counts = await pool.query('SELECT client_id, count(*) AS n FROM people GROUP BY client_id');
-    const m = {}; counts.rows.forEach((c) => { m[c.client_id] = +c.n; });
+    const r = await pool.query('SELECT id, slug, name, domain, design, updated_at, created_at FROM clients ORDER BY lower(name)');
+    const ppl = await pool.query('SELECT client_id, data, locked FROM people');
     const last = await pool.query("SELECT client_id, max(at) AS at FROM audit WHERE actor='client' AND action LIKE 'person.%' GROUP BY client_id");
-    const le = {}; last.rows.forEach((x) => { le[x.client_id] = x.at; });
-    res.json(r.rows.map((c) => ({ ...c, people: m[c.id] || 0, last_client_edit: le[c.id] || null })));
+    const logins = await pool.query("SELECT client_id, max(at) AS at FROM audit WHERE action='login' GROUP BY client_id");
+    const le = {}, ll = {}; last.rows.forEach((x) => { le[x.client_id] = x.at; }); logins.rows.forEach((x) => { ll[x.client_id] = x.at; });
+    const by = {}; ppl.rows.forEach((p) => { (by[p.client_id] = by[p.client_id] || []).push(p); });
+    res.json(r.rows.map((c) => {
+      const list = by[c.id] || [];
+      return { id: c.id, slug: c.slug, name: c.name, domain: c.domain, updated_at: c.updated_at, created_at: c.created_at, people: list.length,
+        locked: list.filter((p) => p.locked).length, incomplete: list.filter((p) => missingRequired(c.design, p.data).length).length,
+        last_client_edit: le[c.id] || null, last_login: ll[c.id] || null };
+    }));
   }));
 
   app.post('/api/admin/clients', adminAuth, json, wrap(async (req, res) => {
     const name = cleanStr(req.body && req.body.name, 100);
     if (!name) return res.status(400).json({ error: 'Name required' });
     let slug = cleanStr(req.body.slug, 50).toLowerCase();
-    if (!slug) slug = slugify(name) + '-' + crypto.randomBytes(3).toString('hex');
-    if (!SLUG_RE.test(slug)) return res.status(400).json({ error: 'URL code must be 3+ chars: a-z, 0-9, dashes' });
-    if (await getClientBySlug(slug)) return res.status(409).json({ error: 'That URL code is taken' });
+    if (!slug) {
+      const baseSlug = slugify(name).length >= 3 ? slugify(name) : slugify(name) + '-sig';
+      slug = baseSlug;
+      for (let i = 2; (await getClientBySlug(slug) || RESERVED.has(slug)) && i < 50; i++) slug = baseSlug + '-' + i;
+    }
+    if (!validSlug(slug)) return res.status(400).json({ error: 'URL must be 3+ characters: a-z, 0-9, dashes (and not a reserved word)' });
+    if (await getClientBySlug(slug)) return res.status(409).json({ error: 'That URL is taken' });
     const design = req.body.design && typeof req.body.design === 'object' ? req.body.design : {};
     const password = readablePassword();
     const r = await pool.query('INSERT INTO clients(slug, name, pw_hash, design) VALUES($1,$2,$3,$4) RETURNING id, slug, name',
@@ -425,7 +506,7 @@ function createApp(pool, cfg) {
 
   app.get('/api/admin/clients/:id', adminAuth, adminClient, wrap(async (req, res) => {
     const c = req.client;
-    res.json({ id: c.id, slug: c.slug, name: c.name, notes: c.notes, design: c.design, people: await listPeople(c.id) });
+    res.json({ id: c.id, slug: c.slug, name: c.name, domain: c.domain || '', notes: c.notes, design: c.design, people: await listPeople(c.id) });
   }));
 
   app.put('/api/admin/clients/:id', adminAuth, adminClient, json, wrap(async (req, res) => {
@@ -434,12 +515,20 @@ function createApp(pool, cfg) {
     if (!name) return res.status(400).json({ error: 'Name required' });
     let slug = b.slug !== undefined ? cleanStr(b.slug, 50).toLowerCase() : c.slug;
     if (slug !== c.slug) {
-      if (!SLUG_RE.test(slug)) return res.status(400).json({ error: 'URL code must be 3+ chars: a-z, 0-9, dashes' });
-      if (await getClientBySlug(slug)) return res.status(409).json({ error: 'That URL code is taken' });
+      if (!validSlug(slug)) return res.status(400).json({ error: 'URL must be 3+ characters: a-z, 0-9, dashes (and not a reserved word)' });
+      if (await getClientBySlug(slug)) return res.status(409).json({ error: 'That URL is taken' });
+    }
+    let domain = c.domain || null;
+    if (b.domain !== undefined) {
+      domain = cleanStr(b.domain, 253).toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') || null;
+      if (domain && !DOMAIN_RE.test(domain)) return res.status(400).json({ error: 'That doesn\'t look like a valid domain (e.g. signatures.acme.com)' });
+      if (domain && domain !== c.domain) { const t = await pool.query('SELECT id FROM clients WHERE domain=$1 AND id<>$2', [domain, c.id]); if (t.rows.length) return res.status(409).json({ error: 'That domain is already used by another client' }); }
     }
     const design = b.design && typeof b.design === 'object' ? b.design : c.design;
     const notes = b.notes !== undefined ? cleanStr(b.notes, 4000) : c.notes;
-    await pool.query('UPDATE clients SET name=$1, slug=$2, design=$3, notes=$4, updated_at=now() WHERE id=$5', [name, slug, design, notes, c.id]);
+    await pool.query('UPDATE clients SET name=$1, slug=$2, design=$3, notes=$4, domain=$5, updated_at=now() WHERE id=$6', [name, slug, design, notes, domain, c.id]);
+    hostCache.clear();
+    if ((domain || '') !== (c.domain || '')) await audit(c, { actor: 'admin', action: 'client.domain', changes: { domain: [c.domain || '', domain || ''] }, ip: req.ip });
     const dch = diffDesign(c.design, design);
     if (Object.keys(dch).length) await audit(c, { actor: 'admin', action: 'design.update', changes: dch, ip: req.ip });
     if (name !== c.name) await audit(c, { actor: 'admin', action: 'client.rename', changes: { name: [c.name, name] }, ip: req.ip });
@@ -499,6 +588,38 @@ function createApp(pool, cfg) {
     res.json(row);
   }));
 
+  app.post('/api/admin/clients/:id/people/:pid/lock', adminAuth, adminClient, json, wrap(async (req, res) => {
+    const locked = !!(req.body && req.body.locked);
+    const r = await pool.query('UPDATE people SET locked=$1 WHERE id=$2 AND client_id=$3 RETURNING id, data, locked', [locked, +req.params.pid, req.client.id]);
+    if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
+    await audit(req.client, { personId: r.rows[0].id, personName: r.rows[0].data.name, actor: 'admin', action: 'person.lock', changes: { locked: [locked ? 'unlocked' : 'locked', locked ? 'locked' : 'unlocked'] }, ip: req.ip });
+    res.json({ ok: true, locked });
+  }));
+
+  app.post('/api/admin/clients/:id/people/import', adminAuth, adminClient, json, wrap(async (req, res) => {
+    const rows = Array.isArray(req.body && req.body.rows) ? req.body.rows.slice(0, 500) : [];
+    if (!rows.length) return res.status(400).json({ error: 'No rows to import' });
+    const cur = await pool.query('SELECT id, data FROM people WHERE client_id=$1', [req.client.id]);
+    const byEmail = {}; cur.rows.forEach((p) => { const e = String(p.data.email || '').toLowerCase(); if (e) byEmail[e] = p; });
+    let created = 0, updated = 0;
+    for (const raw of rows) {
+      const data = cleanPerson(raw);
+      if (!data.name && !data.email) continue;
+      const e = data.email.toLowerCase(), hit = req.body.updateByEmail !== false && e ? byEmail[e] : null;
+      if (hit) {
+        const merged = Object.assign({}, hit.data);
+        for (const k of PERSON_KEYS) if (data[k]) merged[k] = data[k];
+        await pool.query('UPDATE people SET data=$1, updated_at=now() WHERE id=$2', [merged, hit.id]);
+        hit.data = merged; updated++;
+      } else {
+        const ins = await pool.query('INSERT INTO people(client_id, data) VALUES($1,$2) RETURNING id', [req.client.id, data]);
+        if (e) byEmail[e] = { id: ins.rows[0].id, data }; created++;
+      }
+    }
+    await audit(req.client, { actor: 'admin', action: 'people.import', changes: { import: ['', created + ' added, ' + updated + ' updated'] }, ip: req.ip });
+    res.json({ created, updated });
+  }));
+
   // ---------- activity log ----------
   app.get('/api/admin/clients/:id/audit', adminAuth, adminClient, wrap(async (req, res) => {
     const limit = Math.min(200, +req.query.limit || 100), before = +req.query.before || 0;
@@ -538,6 +659,15 @@ function createApp(pool, cfg) {
   }));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+
+  // Clean vanity URL: /<client-slug>
+  app.get('/:slug', wrap(async (req, res, next) => {
+    const slug = String(req.params.slug).toLowerCase();
+    if (RESERVED.has(slug) || !SLUG_RE.test(slug)) return next();
+    const c = await getClientBySlug(slug);
+    res.status(c ? 200 : 404);
+    page(req, res);
+  }));
   app.use((err, req, res, next) => {
     if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'File too large' });
     if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Bad request' });

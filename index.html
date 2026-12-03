@@ -102,6 +102,17 @@ input[type=color]{width:38px;height:32px;padding:2px;border:1px solid var(--line
 .pbtn .thumb>table{transform:scale(.3);transform-origin:0 0;margin:8px 0 0 8px}
 .pbtn span{display:block;padding:5px;border-top:1px solid var(--line)}
 .quick{margin-bottom:6px}
+.frow{grid-template-columns:22px 1fr 44px 52px 34px}
+.btn.on{background:#fff4f0;border-color:var(--acc);color:var(--acc-d)}
+.rules{background:#fafafa;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0 0 10px}
+.gridwrap{overflow:auto;max-height:68vh}
+table.grid{border-collapse:collapse;min-width:100%}
+table.grid th{position:sticky;top:0;background:#fff;text-align:left;font-size:12px;color:var(--mut);padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap;z-index:1}
+table.grid td{padding:3px 4px;border-bottom:1px solid var(--line)}
+table.grid input{border:1px solid transparent;border-radius:6px;padding:6px 8px;min-width:140px;background:transparent}
+table.grid input:hover{border-color:var(--line)}table.grid input:focus{background:#fff}
+table.grid input.miss{border-color:#fca5a5;background:#fff5f5}
+.av.sm{width:28px;height:28px;border-radius:50%;background:#e5e7eb center/cover}
 @media(max-width:900px){.split,.ws{grid-template-columns:1fr}.sticky{position:static}.ctl{max-height:none}}
 </style>
 </head>
@@ -204,8 +215,8 @@ const DEFAULT_DESIGN = {
   banner: { on: false, id: '', w: 0, h: 0, width: 420, link: '', alt: '' },
   dark: { on: false, colors: { accent: '#ff7a55', name: '#ffffff', text: '#d6d9de', link: '#ff7a55', label: '#ff7a55', divider: '#4a4f58', muted: '#9aa0aa' }, logo: { id: '', w: 0, h: 0 } },
   closing: '', disclaimer: { on: false, text: '' },
-  perm: { add: true, remove: true, photo: true }, portalNote: '',
-  fields: FIELD_DEFS.map(f => ({ key: f.key, label: f.label, letter: f.letter || '', on: f.on }))
+  perm: { add: true, remove: true, photo: true, maxPeople: 0 }, portalNote: '',
+  fields: FIELD_DEFS.map(f => ({ key: f.key, label: f.label, letter: f.letter || '', on: f.on, mode: 'edit', def: '', req: f.key === 'name', max: 0, opts: '', domain: '' }))
 };
 function deepMerge(t, s) {
   if (!s || typeof s !== 'object') return t;
@@ -219,8 +230,8 @@ function mergeDesign(saved) {
   const d = deepMerge(clone(DEFAULT_DESIGN), saved || {});
   const sf = (saved && Array.isArray(saved.fields)) ? saved.fields : [];
   const seen = {}, out = [];
-  sf.forEach(f => { const def = FIELD_DEFS.find(x => x.key === f.key); if (def && !seen[f.key]) { seen[f.key] = 1; out.push({ key: f.key, label: f.label || def.label, letter: f.letter == null ? (def.letter || '') : f.letter, on: f.key === 'name' ? true : !!f.on }); } });
-  FIELD_DEFS.forEach(def => { if (!seen[def.key]) out.push({ key: def.key, label: def.label, letter: def.letter || '', on: def.on }); });
+  sf.forEach(f => { const def = FIELD_DEFS.find(x => x.key === f.key); if (def && !seen[f.key]) { seen[f.key] = 1; out.push({ key: f.key, label: f.label || def.label, letter: f.letter == null ? (def.letter || '') : f.letter, on: f.key === 'name' ? true : !!f.on, mode: f.mode || 'edit', def: f.def || '', req: f.key === 'name' ? true : !!f.req, max: +f.max || 0, opts: f.opts || '', domain: f.domain || '' }); } });
+  FIELD_DEFS.forEach(def => { if (!seen[def.key]) out.push({ key: def.key, label: def.label, letter: def.letter || '', on: def.on, mode: 'edit', def: '', req: def.key === 'name', max: 0, opts: '', domain: '' }); });
   d.fields = out;
   return d;
 }
@@ -271,6 +282,7 @@ function renderSignature(d, p, o) {
   const val = k => {
     if (!on(k)) return '';
     let v = String(p[k] || '').trim();
+    if (!v) v = String((fieldCfg[k] && fieldCfg[k].def) || '').trim();
     if (!v && o.sample && SAMPLE[k]) v = SAMPLE[k];
     return v;
   };
@@ -532,8 +544,21 @@ function buildGuide() {
 /* =====================================================================
    People workspace (used by client portal AND admin People tab)
    ===================================================================== */
+/* ---------- restriction helpers (mirror the server) ---------- */
+const optsOf = f => String((f && f.opts) || '').split('\n').map(x => x.trim()).filter(Boolean);
+const domainsOf = f => String((f && f.domain) || '').split(/[,\s]+/).map(x => x.replace(/^@/, '').toLowerCase()).filter(Boolean);
+function missingRequired(design, data) {
+  const out = [];
+  (design.fields || []).forEach(f => {
+    if (f.key !== 'name' && !f.on) return;
+    if ((f.key === 'name' || f.req) && !(String(data[f.key] || '').trim() || String(f.def || '').trim())) out.push(f.label);
+  });
+  return out;
+}
+const portalUrl = (slug, domain) => domain ? 'https://' + domain : location.origin + '/' + slug;
+
 function buildWorkspace(ctx) {
-  // ctx: {base, getDesign(), people[], perm{add,remove,photo}, clientName, guide:boolean}
+  // ctx: {base, getDesign(), people[], perm{add,remove,photo}, clientName, guide, admin}
   const root = el('div', { class: 'ws' });
   let selId = ctx.people.length ? ctx.people[0].id : null;
   let stage = 'w', mobile = false;
@@ -542,22 +567,38 @@ function buildWorkspace(ctx) {
   const status = el('span', { class: 'status' }, '');
   const preview = el('div', { class: 'inner' });
   const stageEl = el('div', { class: 'stage w' }, preview);
+  const gate = el('div', { class: 'note small hide', style: 'margin:0 0 12px' });
+  const errEls = {};
   const cur = () => ctx.people.find(p => p.id === selId);
-  const sigHtml = () => { const p = cur(); return renderSignature(ctx.getDesign(), p ? p.data : {}, { origin: location.origin, clientName: ctx.clientName, placeholder: false }); };
+  const sigHtml = () => { const p = cur(); return renderSignature(ctx.getDesign(), p ? p.data : {}, { origin: location.origin, clientName: ctx.clientName }); };
   const refreshPreview = () => {
     const p = cur();
     preview.innerHTML = p ? renderSignature(ctx.getDesign(), p.data, { origin: location.origin, clientName: ctx.clientName, placeholder: true, forceDark: stage === 'd' }) : '<span class="muted">Add a person to see their signature.</span>';
     stageEl.className = 'stage ' + stage + (mobile ? ' m' : '');
+    const miss = p ? missingRequired(ctx.getDesign(), p.data) : [];
+    gate.classList.toggle('hide', !miss.length);
+    gate.textContent = miss.length ? (ctx.admin ? 'Required fields still empty: ' : 'Before you can copy this signature, please fill in: ') + miss.join(', ') + '.' : '';
   };
   ctx.refresh = refreshPreview;
+  const canCopy = () => {
+    const p = cur(); if (!p) { toast('Add a person first'); return false; }
+    const miss = missingRequired(ctx.getDesign(), p.data);
+    if (miss.length && !ctx.admin) { toast('Please fill in: ' + miss.join(', ')); return false; }
+    return true;
+  };
+  const locked = p => !ctx.admin && p.locked;
+  const maxPeople = () => ctx.admin ? 0 : (+(ctx.getDesign().perm || {}).maxPeople || 0);
 
+  const showErrors = errs => { Object.keys(errEls).forEach(k => { errEls[k].textContent = errs[k] || ''; }); };
   const saveNow = async (p) => {
     status.textContent = 'Saving…';
     try {
       const sent = JSON.stringify(p.data);
-      await api('PUT', `${ctx.base}/people/${p.id}`, { data: p.data });
+      const row = await api('PUT', `${ctx.base}/people/${p.id}`, { data: p.data });
       // never overwrite local data with the response: the user may have typed more while this request was in flight
-      status.textContent = JSON.stringify(p.data) === sent ? 'All changes saved' : 'Unsaved changes…';
+      showErrors(row.errors || {});
+      const bad = Object.keys(row.errors || {});
+      status.textContent = bad.length ? 'Not saved: fix the highlighted ' + (bad.length > 1 ? 'fields' : 'field') : (JSON.stringify(p.data) === sent ? 'All changes saved' : 'Unsaved changes…');
     } catch (e) {
       status.textContent = e.status === 401 ? 'Session expired — reload the page' : 'Save failed: ' + e.message;
     }
@@ -567,28 +608,48 @@ function buildWorkspace(ctx) {
   function renderLeft() {
     left.innerHTML = '';
     const card = el('div', { class: 'card' });
-    const head = el('div', { class: 'inl', style: 'margin-bottom:10px' }, el('h3', { style: 'flex:1' }, 'People'),
-      ctx.perm.add ? el('button', { class: 'btn sm pri', onclick: addPerson }, '+ Add person') : null);
-    card.append(head);
-    if (ctx.people.length > 1 || ctx.people.length === 1) {
+    const max = maxPeople(), full = max && ctx.people.length >= max;
+    card.append(el('div', { class: 'inl', style: 'margin-bottom:10px' }, el('h3', { style: 'flex:1' }, 'People' + (max ? ` (${ctx.people.length}/${max})` : '')),
+      ctx.perm.add ? el('button', { class: 'btn sm pri', disabled: !!full, title: full ? 'Signature limit reached' : '', onclick: addPerson }, '+ Add person') : null));
+    if (ctx.people.length) {
       const list = el('div', { class: 'plist' });
-      ctx.people.forEach(p => list.append(el('button', { class: p.id === selId ? 'on' : '', onclick: () => { saveSoon.flush(cur()); selId = p.id; renderLeft(); refreshPreview(); } }, (p.data.name || '(unnamed)'), p.data.title ? el('span', { class: 'muted small' }, '  ·  ' + p.data.title) : null)));
+      ctx.people.forEach(p => list.append(el('button', { class: p.id === selId ? 'on' : '', onclick: () => { saveSoon.flush(cur()); selId = p.id; renderLeft(); refreshPreview(); } },
+        (p.locked ? '🔒 ' : '') + (p.data.name || '(unnamed)'), p.data.title ? el('span', { class: 'muted small' }, '  ·  ' + p.data.title) : null,
+        missingRequired(ctx.getDesign(), p.data).length ? el('span', { class: 'small', style: 'color:var(--bad)', title: 'Required details missing' }, '  ⚠') : null)));
       card.append(list);
     } else card.append(el('p', { class: 'muted' }, 'No people yet.'));
+    if (full) card.append(el('p', { class: 'muted small' }, 'You’ve reached your limit of ' + max + ' signatures. Contact your agency to add more.'));
     const p = cur();
     if (p) card.append(buildForm(p));
     left.append(card);
   }
 
   function buildForm(p) {
-    const d = ctx.getDesign();
+    const d = ctx.getDesign(), isLocked = locked(p);
+    Object.keys(errEls).forEach(k => delete errEls[k]);
     const f = el('div');
-    const inputFor = (key, label, type, area) => {
-      const i = area ? el('textarea', { rows: 2 }) : el('input', { type: type || 'text' });
-      i.value = p.data[key] || '';
-      i.oninput = () => { p.data[key] = i.value; status.textContent = 'Unsaved changes…'; refreshPreview(); if (key === 'name') { const b = $('.plist .on'); if (b) b.firstChild.textContent = i.value || '(unnamed)'; } saveSoon(p); };
-      i.onblur = () => saveSoon.flush(p);
-      return el('div', { class: 'fld' }, el('label', { class: 'lbl' }, label), i);
+    if (isLocked) f.append(el('div', { class: 'note small' }, '🔒 This person is locked by your agency. You can still copy their signature.'));
+    const field = (key, label, o) => {
+      o = o || {};
+      const fixed = isLocked || o.mode === 'locked';
+      let input;
+      if (o.opts && o.opts.length && !fixed) {
+        input = el('select'); input.append(el('option', { value: '' }, '— choose —'));
+        const list = o.opts.slice(); if (p.data[key] && !list.includes(p.data[key])) list.push(p.data[key]);
+        list.forEach(v => input.append(el('option', { value: v }, v))); input.value = p.data[key] || '';
+      } else {
+        input = o.area ? el('textarea', { rows: 2 }) : el('input', { type: o.type || 'text' });
+        input.value = fixed ? (p.data[key] || o.def || '') : (p.data[key] || '');
+        if (o.def && !fixed) input.placeholder = o.def;
+        if (o.max) input.maxLength = o.max;
+      }
+      if (fixed) input.disabled = true;
+      else {
+        const h = () => { p.data[key] = input.value; status.textContent = 'Unsaved changes…'; refreshPreview(); if (key === 'name') { const b = $('.plist .on'); if (b && b.firstChild) b.firstChild.textContent = (p.locked ? '🔒 ' : '') + (input.value || '(unnamed)'); } saveSoon(p); };
+        input.oninput = h; input.onchange = h; input.onblur = () => saveSoon.flush(p);
+      }
+      const err = el('div', { class: 'small', style: 'color:var(--bad)' }); errEls[key] = err;
+      return el('div', { class: 'fld' }, el('label', { class: 'lbl' }, label + (o.req ? ' *' : '') + (o.mode === 'locked' ? ' 🔒' : '')), input, o.hint ? el('div', { class: 'muted small', style: 'margin-top:3px' }, o.hint) : null, err);
     };
     if (d.imageSlot === 'photo') {
       const av = el('div', { class: 'av', style: p.data.photoRound || p.data.photo ? `background-image:url(/i/${p.data.photoRound || p.data.photo})` : '' });
@@ -603,19 +664,24 @@ function buildWorkspace(ctx) {
         } catch (er) { status.textContent = 'Upload failed: ' + er.message; }
       } });
       f.append(el('div', { class: 'photo' }, av, el('div', {},
-        ctx.perm.photo ? el('div', { class: 'inl' }, el('button', { class: 'btn sm', onclick: () => fi.click() }, p.data.photo ? 'Change photo' : 'Upload photo'),
+        ctx.perm.photo && !isLocked ? el('div', { class: 'inl' }, el('button', { class: 'btn sm', onclick: () => fi.click() }, p.data.photo ? 'Change photo' : 'Upload photo'),
           p.data.photo ? el('button', { class: 'btn sm', onclick: async () => { try { const row = await api('DELETE', `${ctx.base}/people/${p.id}/photo`); p.data = row.data; renderLeft(); refreshPreview(); } catch (er) { toast(er.message); } } }, 'Remove') : null, fi)
           : el('span', { class: 'muted small' }, 'Photo uploads are managed by your agency.'),
-        el('div', { class: 'muted small', style: 'margin-top:4px' }, 'Square headshot, face centred.')) ));
+        el('div', { class: 'muted small', style: 'margin-top:4px' }, 'Square headshot, face centred.'))));
     }
     (d.fields || []).forEach(fl => {
       if (!fl.on && fl.key !== 'name') return;
+      const mode = ctx.admin ? 'edit' : (fl.mode || 'edit');
+      if (mode === 'hidden') return;
       const type = fl.key === 'email' ? 'email' : (fl.key === 'phone' || fl.key === 'mobile') ? 'tel' : 'text';
-      f.append(inputFor(fl.key, fl.label, type, fl.key === 'address'));
+      const doms = domainsOf(fl);
+      f.append(field(fl.key, fl.label, { type, area: fl.key === 'address', mode, def: fl.def, req: fl.key === 'name' || fl.req, max: +fl.max || 0, opts: ctx.admin ? [] : optsOf(fl),
+        hint: !ctx.admin && fl.key === 'email' && doms.length ? 'Must end with ' + doms.map(x => '@' + x).join(' or ') : '' }));
     });
-    Object.keys(NETS).forEach(k => { const c = (d.socials.items || {})[k]; if (c && c.on && c.perPerson) f.append(inputFor('social_' + k, NETS[k] + ' profile URL (optional)', 'url')); });
-    f.append(el('div', { class: 'inl', style: 'margin-top:6px' }, status, el('span', { style: 'flex:1' }),
-      ctx.perm.remove ? el('button', { class: 'btn sm dng', onclick: removePerson }, 'Remove person') : null));
+    Object.keys(NETS).forEach(k => { const c = (d.socials.items || {})[k]; if (c && c.on && c.perPerson) f.append(field('social_' + k, NETS[k] + ' profile URL (optional)', { type: 'url' })); });
+    f.append(el('div', { class: 'inl', style: 'margin-top:6px;flex-wrap:wrap' }, status, el('span', { style: 'flex:1' }),
+      ctx.admin ? el('button', { class: 'btn sm', onclick: async () => { try { await api('POST', `${ctx.base}/people/${p.id}/lock`, { locked: !p.locked }); p.locked = !p.locked; renderLeft(); } catch (e) { toast(e.message); } }, title: 'Locked people can’t be edited or removed by the client' }, p.locked ? '🔓 Unlock' : '🔒 Lock') : null,
+      ctx.perm.remove && !isLocked ? el('button', { class: 'btn sm dng', onclick: removePerson }, 'Remove person') : null));
     return f;
   }
 
@@ -638,17 +704,94 @@ function buildWorkspace(ctx) {
   // right column: preview + actions + guide
   const seg = (opts, get, set) => { const s = el('div', { class: 'seg' }); const paint = () => { s.innerHTML = ''; opts.forEach(([v, l]) => s.append(el('button', { class: get() === v ? 'on' : '', onclick: () => { set(v); paint(); refreshPreview(); } }, l))); }; paint(); return s; };
   const actions = el('div', { class: 'bar' },
-    el('button', { class: 'btn pri', onclick: () => { if (!cur()) return toast('Add a person first'); copySignatureRich(sigHtml()); } }, 'Copy signature'),
-    el('button', { class: 'btn', onclick: () => { if (!cur()) return toast('Add a person first'); copyText(sigHtml()); } }, 'Copy HTML'),
-    el('button', { class: 'btn', onclick: () => { const p = cur(); if (!p) return toast('Add a person first'); download(((p.data.name || 'signature').toLowerCase().replace(/[^a-z0-9]+/g, '-')) + '-signature.html', fullDoc(sigHtml())); } }, 'Download .html file'),
+    el('button', { class: 'btn pri', onclick: () => { if (canCopy()) copySignatureRich(sigHtml()); } }, 'Copy signature'),
+    el('button', { class: 'btn', onclick: () => { if (canCopy()) copyText(sigHtml()); } }, 'Copy HTML'),
+    el('button', { class: 'btn', onclick: () => { if (!canCopy()) return; const p = cur(); download(((p.data.name || 'signature').toLowerCase().replace(/[^a-z0-9]+/g, '-')) + '-signature.html', fullDoc(sigHtml())); } }, 'Download .html file'),
     el('span', { style: 'flex:1' }),
     seg([['w', 'Light'], ['g', 'Grey'], ['d', 'Dark']], () => stage, v => stage = v),
     seg([['d', 'Desktop'], ['m', 'Mobile']], () => mobile ? 'm' : 'd', v => mobile = v === 'm'));
   const dkNote = () => ctx.getDesign().dark && ctx.getDesign().dark.on ? el('div', { class: 'note small', style: 'margin:12px 0 0' }, 'This signature includes a dark-mode version. To keep it, install with ', el('b', {}, 'Copy HTML'), ' or ', el('b', {}, 'Download .html file'), ' (Thunderbird, or Outlook/Apple Mail via an HTML signature file). “Copy signature” pastes the light design, which still reads fine on dark.') : null;
-  right.append(el('div', { class: 'card' }, el('h3', { style: 'margin-bottom:12px' }, 'Your signature'), actions, stageEl, dkNote()));
+  right.append(el('div', { class: 'card' }, el('h3', { style: 'margin-bottom:12px' }, 'Your signature'), gate, actions, stageEl, dkNote()));
   if (ctx.guide) right.append(el('div', { class: 'card', style: 'margin-top:16px' }, el('h3', { style: 'margin-bottom:6px' }, 'How to install it'), buildGuide()));
   renderLeft(); refreshPreview();
   return root;
+}
+
+/* ---------- CSV ---------- */
+function parseCSV(text) {
+  const first = text.split(/\r?\n/)[0] || '', delim = (first.match(/\t/g) || []).length > (first.match(/,/g) || []).length ? '\t' : ',';
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; rows.push(row); row = []; }
+    else cur += ch;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim() !== ''));
+}
+const csvCell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+function peopleToCSV(design, people) {
+  const cols = (design.fields || []).filter(f => f.on || f.key === 'name');
+  return [cols.map(f => csvCell(f.label)).join(',')].concat(people.map(p => cols.map(f => csvCell(p.data[f.key] || '')).join(','))).join('\n');
+}
+function csvToRows(design, text) {
+  const t = parseCSV(text); if (t.length < 2) throw new Error('The file needs a header row and at least one person');
+  const alias = { 'full name': 'name', 'first name': '_first', 'firstname': '_first', 'last name': '_last', 'surname': '_last', 'lastname': '_last', 'job title': 'title', 'position': 'title', 'role': 'title', 'e-mail': 'email', 'email address': 'email', 'telephone': 'phone', 'tel': 'phone', 'cell': 'mobile', 'mobile phone': 'mobile', 'web': 'website', 'url': 'website' };
+  const keyOf = h => {
+    const n = h.trim().toLowerCase(); if (!n) return null;
+    const byKey = FIELD_DEFS.find(f => f.key === n); if (byKey) return byKey.key;
+    const byLabel = (design.fields || []).find(f => f.label.toLowerCase() === n); if (byLabel) return byLabel.key;
+    const byDef = FIELD_DEFS.find(f => f.label.toLowerCase() === n); if (byDef) return byDef.key;
+    return alias[n] || null;
+  };
+  const map = t[0].map(keyOf);
+  const rows = t.slice(1).map(r => {
+    const o = {}; let first = '', last = '';
+    map.forEach((k, i) => { const v = (r[i] || '').trim(); if (!k || !v) return; if (k === '_first') first = v; else if (k === '_last') last = v; else o[k] = v; });
+    if (!o.name && (first || last)) o.name = (first + ' ' + last).trim();
+    return o;
+  }).filter(o => o.name || o.email);
+  return { rows, matched: map.filter(Boolean).length, headers: t[0].length };
+}
+
+/* ---------- table view (admin) ---------- */
+function buildTable(ctx) {
+  const d = ctx.getDesign();
+  const cols = (d.fields || []).filter(f => f.on || f.key === 'name');
+  const status = el('span', { class: 'status' }, '');
+  const saves = {};
+  const save = p => (saves[p.id] = saves[p.id] || debounce(async () => {
+    status.textContent = 'Saving…';
+    try { await api('PUT', `${ctx.base}/people/${p.id}`, { data: p.data }); status.textContent = 'All changes saved'; } catch (e) { status.textContent = 'Save failed: ' + e.message; }
+  }, 600))();
+  const tb = el('tbody');
+  const rowFor = p => {
+    const tr = el('tr', {});
+    const lockBtn = el('button', { class: 'btn sm', title: 'Locked people can’t be edited or removed by the client', onclick: async () => { try { await api('POST', `${ctx.base}/people/${p.id}/lock`, { locked: !p.locked }); p.locked = !p.locked; lockBtn.textContent = p.locked ? '🔒' : '🔓'; } catch (e) { toast(e.message); } } }, p.locked ? '🔒' : '🔓');
+    tr.append(el('td', {}, lockBtn));
+    tr.append(el('td', {}, el('div', { class: 'av sm', style: p.data.photoRound || p.data.photo ? `background-image:url(/i/${p.data.photoRound || p.data.photo})` : '' })));
+    cols.forEach(f => {
+      const i = el('input', { type: 'text', value: p.data[f.key] || '', placeholder: f.def || '' });
+      const paint = () => i.classList.toggle('miss', (f.key === 'name' || f.req) && !(i.value.trim() || String(f.def || '').trim()));
+      i.oninput = () => { p.data[f.key] = i.value; paint(); status.textContent = 'Unsaved changes…'; save(p); };
+      paint();
+      tr.append(el('td', {}, i));
+    });
+    tr.append(el('td', { style: 'white-space:nowrap' },
+      el('button', { class: 'btn sm', onclick: () => copySignatureRich(renderSignature(d, p.data, { origin: location.origin, clientName: ctx.clientName })) }, 'Copy'), ' ',
+      el('button', { class: 'btn sm dng', onclick: async () => {
+        if (!await confirmBox('Remove ' + (p.data.name || 'this person') + '?', 'This can be undone from the Activity tab.', 'Remove', true)) return;
+        try { await api('DELETE', `${ctx.base}/people/${p.id}`); ctx.people.splice(ctx.people.indexOf(p), 1); tr.remove(); } catch (e) { toast(e.message); }
+      } }, '✕')));
+    return tr;
+  };
+  ctx.people.forEach(p => tb.append(rowFor(p)));
+  const add = el('button', { class: 'btn sm pri', onclick: async () => { try { const row = await api('POST', `${ctx.base}/people`, { data: {} }); ctx.people.push(row); const tr = rowFor(row); tb.append(tr); const i = $('input', tr); if (i) i.focus(); } catch (e) { toast(e.message); } } }, '+ Add row');
+  return el('div', {}, el('div', { class: 'inl', style: 'margin-bottom:8px' }, add, status, el('span', { class: 'muted small' }, 'Edits save automatically. Greyed text is the default used when a cell is empty.')),
+    el('div', { class: 'card gridwrap', style: 'padding:0' }, el('table', { class: 'grid' }, el('thead', {}, el('tr', {}, el('th', {}, ''), el('th', {}, ''), cols.map(f => el('th', {}, f.label + (f.key === 'name' || f.req ? ' *' : ''))), el('th', {}, ''))), tb)));
 }
 
 /* =====================================================================
@@ -676,20 +819,34 @@ async function adminList() {
   let clients;
   try { clients = await api('GET', '/api/admin/clients'); } catch (e) { return adminLogin(); }
   const tbody = el('tbody');
-  clients.forEach(c => {
-    const url = location.origin + '/c/' + c.slug;
-    tbody.append(el('tr', { class: 'click', onclick: () => adminClient(c.id) },
-      el('td', {}, el('b', {}, c.name)), el('td', {}, c.people), el('td', { class: 'muted small' }, url),
-      el('td', { class: 'muted small' }, c.last_client_edit ? new Date(c.last_client_edit).toLocaleDateString([], { dateStyle: 'medium' }) : '—'),
-      el('td', {}, el('button', { class: 'btn sm', onclick: e => { e.stopPropagation(); copyText(url); } }, 'Copy link'))));
-  });
+  const q = el('input', { type: 'text', placeholder: 'Search clients…', style: 'max-width:260px' });
+  const ago = d => { if (!d) return null; const s = (Date.now() - new Date(d)) / 1000; if (s < 3600) return Math.max(1, Math.round(s / 60)) + 'm ago'; if (s < 86400) return Math.round(s / 3600) + 'h ago'; if (s < 86400 * 30) return Math.round(s / 86400) + 'd ago'; return new Date(d).toLocaleDateString([], { dateStyle: 'medium' }); };
+  const paint = () => {
+    tbody.innerHTML = '';
+    const term = q.value.trim().toLowerCase();
+    clients.filter(c => !term || (c.name + ' ' + c.slug + ' ' + (c.domain || '')).toLowerCase().includes(term)).forEach(c => {
+      const url = portalUrl(c.slug, c.domain);
+      tbody.append(el('tr', { class: 'click', onclick: () => adminClient(c.id) },
+        el('td', {}, el('b', {}, c.name), el('div', { style: 'margin-top:3px;display:flex;gap:4px;flex-wrap:wrap' },
+          !c.last_login ? el('span', { class: 'pill' }, 'Never signed in') : null,
+          c.incomplete ? el('span', { class: 'pill bad' }, c.incomplete + ' incomplete') : null,
+          c.locked ? el('span', { class: 'pill' }, '🔒 ' + c.locked) : null)),
+        el('td', {}, c.people),
+        el('td', { class: 'muted small' }, url.replace(/^https?:\/\//, '')),
+        el('td', { class: 'muted small' }, ago(c.last_login) || '—'),
+        el('td', { class: 'muted small' }, ago(c.last_client_edit) || '—'),
+        el('td', {}, el('button', { class: 'btn sm', onclick: e => { e.stopPropagation(); copyText(url); } }, 'Copy link'))));
+    });
+    if (!tbody.children.length) tbody.append(el('tr', {}, el('td', { colspan: 6, class: 'muted', style: 'padding:16px' }, 'No clients match.')));
+  };
+  q.oninput = paint; paint();
   app.append(topbar(el('div', { class: 'inl' }, el('button', { class: 'btn pri', onclick: newClientModal }, '+ New client'), el('button', { class: 'btn', onclick: async () => { await api('POST', '/api/admin/logout'); adminLogin(); } }, 'Sign out'))),
-    el('div', { class: 'wrap' }, el('h2', { style: 'margin-bottom:14px' }, 'Clients'),
-      clients.length ? el('div', { class: 'card', style: 'padding:0;overflow:auto' }, el('table', { class: 'list' }, el('thead', {}, el('tr', {}, el('th', {}, 'Client'), el('th', {}, 'People'), el('th', {}, 'Portal link'), el('th', {}, 'Last client edit'), el('th'))), tbody))
+    el('div', { class: 'wrap' }, el('div', { class: 'inl', style: 'margin-bottom:14px' }, el('h2', { style: 'flex:1' }, 'Clients'), q),
+      clients.length ? el('div', { class: 'card', style: 'padding:0;overflow:auto' }, el('table', { class: 'list' }, el('thead', {}, el('tr', {}, el('th', {}, 'Client'), el('th', {}, 'People'), el('th', {}, 'Web address'), el('th', {}, 'Last sign-in'), el('th', {}, 'Last client edit'), el('th'))), tbody))
         : el('div', { class: 'card muted' }, 'No clients yet. Click “New client” to design the first signature.')));
 }
-function credsModal(title, slug, password, then) {
-  const url = location.origin + '/c/' + slug;
+function credsModal(title, slug, password, then, domain) {
+  const url = portalUrl(slug, domain);
   const msg = `Hi,\n\nYou can update your email signature details here:\n${url}\nPassword: ${password}\n\nOpen the link, sign in, check your details, then follow the install steps for your email app.`;
   modal((box, close) => {
     box.append(el('h2', {}, title), el('p', { class: 'muted' }, 'The password is only shown now — copy it before closing.'),
@@ -700,10 +857,14 @@ function credsModal(title, slug, password, then) {
 async function newClientModal() {
   const clients = await api('GET', '/api/admin/clients');
   const name = el('input', { type: 'text', placeholder: 'e.g. Acme Plumbing', autofocus: true });
-  const from = el('select', {}, el('option', { value: '' }, 'Start from scratch'), clients.map(c => el('option', { value: c.id }, 'Copy design from ' + c.name)));
+  const slug = el('input', { type: 'text', placeholder: 'auto from name', style: 'flex:1' });
+  const from = el('select', {}, el('option', { value: '' }, 'Start from scratch'), clients.map(c => el('option', { value: c.id }, 'Copy design & rules from ' + c.name)));
   const err = el('div', { class: 'err' });
+  slug.oninput = () => { slug.value = slug.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); };
   modal((box, close) => {
-    box.append(el('h2', {}, 'New client'), el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Client name'), name), el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Design'), from), err,
+    box.append(el('h2', {}, 'New client'), el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Client name'), name),
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Web address (optional)'), el('div', { class: 'inl' }, el('span', { class: 'muted' }, location.host + '/'), slug), el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Clients sign in with a password at this address.')),
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Design'), from), err,
       el('div', { class: 'acts' }, el('button', { class: 'btn', onclick: close }, 'Cancel'), el('button', { class: 'btn pri', onclick: async () => {
         if (!name.value.trim()) { err.textContent = 'Enter a name'; return; }
         try {
@@ -711,8 +872,9 @@ async function newClientModal() {
           if (from.value) {
             const src = await api('GET', '/api/admin/clients/' + from.value);
             design = mergeDesign(src.design); design.logo.id = ''; design.logo.w = design.logo.h = 0; design.banner.id = ''; design.banner.on = false; design.banner.w = design.banner.h = 0;
+            design.dark.logo = { id: '', w: 0, h: 0 }; Object.values(design.socials.items).forEach(i => { i.iconId = ''; }); design.socials.custom = [];
           }
-          const r = await api('POST', '/api/admin/clients', { name: name.value.trim(), design });
+          const r = await api('POST', '/api/admin/clients', { name: name.value.trim(), slug: slug.value.trim() || undefined, design });
           close(); credsModal('Client created', r.slug, r.password, () => adminClient(r.id));
         } catch (e) { err.textContent = e.message; }
       } }, 'Create')));
@@ -723,7 +885,7 @@ async function adminClient(id) {
   app.innerHTML = '';
   let data;
   try { data = await api('GET', '/api/admin/clients/' + id); } catch (e) { return adminList(); }
-  const st = { id, name: data.name, slug: data.slug, notes: data.notes || '', design: mergeDesign(data.design), people: data.people, tab: 'design', dirty: false, sample: !data.people.length, previewIdx: 0, stage: 'w', mobile: false };
+  const st = { id, name: data.name, slug: data.slug, domain: data.domain || '', notes: data.notes || '', design: mergeDesign(data.design), people: data.people, tab: 'design', dirty: false, sample: !data.people.length, previewIdx: 0, stage: 'w', mobile: false, peopleView: 'editor' };
   const saveBtn = el('button', { class: 'btn pri', disabled: true, onclick: save }, 'Save changes');
   const dirtyTag = el('span', { class: 'pill' }, 'Saved');
   const body = el('div', { class: 'wrap' });
@@ -736,13 +898,13 @@ async function adminClient(id) {
   };
   async function save() {
     try {
-      const r = await api('PUT', '/api/admin/clients/' + id, { name: st.name, slug: st.slug, notes: st.notes, design: st.design });
+      const r = await api('PUT', '/api/admin/clients/' + id, { name: st.name, slug: st.slug, domain: st.domain, notes: st.notes, design: st.design });
       st.slug = r.slug; setDirty(false); toast('Saved');
     } catch (e) { toast(e.message); }
   }
   const back = async () => { if (st.dirty && !await confirmBox('Discard unsaved changes?', 'You have changes that are not saved.', 'Discard', true)) return; window.onbeforeunload = null; adminList(); };
   const tabs = el('div', { class: 'tabs' });
-  const tabDefs = [['design', 'Design'], ['people', 'People'], ['activity', 'Activity'], ['access', 'Access & settings']];
+  const tabDefs = [['design', 'Design'], ['people', 'Signatures'], ['activity', 'Activity'], ['access', 'Access & restrictions']];
   const renderTabs = () => { tabs.innerHTML = ''; tabDefs.forEach(([k, l]) => tabs.append(el('button', { class: st.tab === k ? 'on' : '', onclick: () => { st.tab = k; renderTabs(); renderBody(); } }, l))); };
   function renderBody() {
     body.innerHTML = ''; st.refreshPreview = null;
@@ -750,14 +912,40 @@ async function adminClient(id) {
     else if (st.tab === 'people') {
       if (st.peopleStale) { st.peopleStale = false; api('GET', '/api/admin/clients/' + id).then(r => { st.people.splice(0, st.people.length, ...r.people); renderBody(); }); return; }
       if (st.dirty) body.append(el('div', { class: 'note' }, 'You have unsaved design changes — the preview below already reflects them.'));
-      const ctx = { base: '/api/admin/clients/' + id, getDesign: () => st.design, people: st.people, perm: { add: true, remove: true, photo: true }, clientName: st.name, guide: false };
-      body.append(buildWorkspace(ctx));
+      body.append(peopleTab(st, id));
     } else if (st.tab === 'activity') body.append(activityTab(st, id));
     else body.append(accessTab(st, setDirty, id));
   }
   app.append(topbar(el('div', { class: 'inl' }, dirtyTag, saveBtn)),
     el('div', { class: 'wrap', style: 'padding-bottom:0' }, el('div', { class: 'inl', style: 'margin-bottom:10px' }, el('button', { class: 'btn sm', onclick: back }, '← Clients'), el('h2', {}, st.name)), tabs), body);
   setDirty(false); renderTabs(); renderBody();
+}
+
+function peopleTab(st, id) {
+  const wrap = el('div'), body = el('div');
+  const mkCtx = () => ({ base: '/api/admin/clients/' + id, getDesign: () => st.design, people: st.people, perm: { add: true, remove: true, photo: true }, clientName: st.name, guide: false, admin: true });
+  const render = () => { body.innerHTML = ''; body.append(st.peopleView === 'table' ? buildTable(mkCtx()) : buildWorkspace(mkCtx())); };
+  const reload = async () => { const r = await api('GET', '/api/admin/clients/' + id); st.people.splice(0, st.people.length, ...r.people); render(); };
+  const seg = el('div', { class: 'seg' });
+  const paintSeg = () => { seg.innerHTML = ''; [['editor', 'Editor'], ['table', 'Table']].forEach(([v, l]) => seg.append(el('button', { class: st.peopleView === v ? 'on' : '', onclick: () => { st.peopleView = v; paintSeg(); render(); } }, l))); };
+  paintSeg();
+  const fi = el('input', { type: 'file', accept: '.csv,.tsv,.txt,text/csv', class: 'hide', onchange: async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      const { rows, matched } = csvToRows(st.design, await f.text());
+      if (!rows.length) throw new Error('No rows with a name or email were found');
+      const have = new Set(st.people.map(p => (p.data.email || '').toLowerCase()).filter(Boolean));
+      const upd = rows.filter(r => r.email && have.has(r.email.toLowerCase())).length;
+      if (!await confirmBox('Import ' + rows.length + ' people?', `${rows.length - upd} will be added and ${upd} existing people (matched by email) will be updated. ${matched} columns recognised. You can undo from the Activity tab only person by person, so double-check the file.`, 'Import')) return;
+      const r = await api('POST', `/api/admin/clients/${id}/people/import`, { rows, updateByEmail: true });
+      toast(`${r.created} added, ${r.updated} updated`); await reload();
+    } catch (er) { toast(er.message); }
+  } });
+  const exportCsv = () => download((st.name || 'people').toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-signatures.csv', peopleToCSV(st.design, st.people), 'text/csv');
+  const tpl = () => download('signature-import-template.csv', peopleToCSV(st.design, []) + '\n', 'text/csv');
+  wrap.append(el('div', { class: 'bar' }, seg, el('span', { style: 'flex:1' }), el('button', { class: 'btn sm', onclick: tpl }, 'CSV template'), el('button', { class: 'btn sm', onclick: () => fi.click() }, 'Import CSV'), el('button', { class: 'btn sm', onclick: exportCsv }, 'Export CSV'), fi), body);
+  render();
+  return wrap;
 }
 
 /* ---------- control helpers ---------- */
@@ -942,7 +1130,7 @@ function designTab(st) {
         c.text('Sign-off line (above signature)', 'closing', 'e.g. Kind regards,', 'Optional.')),
       section('Photo', false, c.range('Photo size', 'photo.size', 60, 130, 2, 'px'), c.select('Shape', 'photo.shape', [['round', 'Round'], ['square', 'Square']]),
         el('div', { class: 'muted small' }, 'Shown when “Main image” is set to Person’s photo. Round photos are pre-cropped so they stay round in Outlook.')),
-      section('Fields', false, el('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Choose what clients can fill in. Contact line order can be changed.'), fieldsEditor(st, build)),
+      section('Fields & restrictions', false, el('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Choose what clients can fill in. Contact line order can be changed.'), fieldsEditor(st, build)),
       section('Social icons', false, c.select('Style', 'socials.style', [['square', 'Square tiles'], ['rounded', 'Rounded tiles'], ['circle', 'Circle tiles'], ['text', 'Text links']], build),
         d.socials.style !== 'text' ? [c.range('Icon size', 'socials.size', 20, 40, 1, 'px'), c.range('Icon spacing', 'socials.gap', 2, 14, 1, 'px'), c.color('Tile colour (blank = accent)', 'socials.bg')] : null,
         socialsEditor(st, build),
@@ -972,14 +1160,31 @@ function designTab(st) {
 function fieldsEditor(st, rebuild) {
   const d = st.design, wrap = el('div');
   const contactKeys = FIELD_DEFS.filter(f => f.group === 'contact').map(f => f.key);
-  const row = (f, idx, isContact) => {
-    const def = FIELD_DEFS.find(x => x.key === f.key);
+  const active = f => (f.mode && f.mode !== 'edit') || f.def || f.max || f.opts || f.domain || (f.req && f.key !== 'name');
+  const bind = (obj, prop, node, conv) => { node.oninput = () => { obj[prop] = conv ? conv(node.value) : node.value; st.changed(); }; return node; };
+  const row = (f, isContact) => {
     const cb = el('input', { type: 'checkbox', checked: f.on || f.key === 'name', disabled: f.key === 'name' }); cb.onchange = () => { f.on = cb.checked; st.changed(); };
     const lab = el('input', { type: 'text', value: f.label, title: 'Label shown to the client' }); lab.oninput = () => { f.label = lab.value; st.changed(); };
     const let_ = isContact ? el('input', { type: 'text', value: f.letter || '', maxlength: 2, title: 'Letter shown before the value' }) : el('span');
     if (isContact) let_.oninput = () => { f.letter = let_.value; st.changed(); };
     const mv = isContact ? el('div', { class: 'inl', style: 'gap:2px' }, el('button', { class: 'btn sm', onclick: () => move(f, -1) }, '↑'), el('button', { class: 'btn sm', onclick: () => move(f, 1) }, '↓')) : el('span');
-    return el('div', { class: 'frow' }, cb, lab, let_, mv);
+    const panel = el('div', { class: 'rules hide' });
+    const gear = el('button', { class: 'btn sm' + (active(f) ? ' on' : ''), title: 'Restrictions', onclick: () => panel.classList.toggle('hide') }, '⚙');
+    const mode = el('select', {}, [['edit', 'Client can edit'], ['locked', 'Locked — client sees it but can’t change it'], ['hidden', 'Hidden from client (you set it)']].map(([v, l]) => el('option', { value: v, selected: (f.mode || 'edit') === v }, l)));
+    mode.onchange = () => { f.mode = mode.value; gear.classList.toggle('on', !!active(f)); st.changed(); };
+    const def = bind(f, 'def', el('input', { type: 'text', value: f.def || '', placeholder: 'e.g. 08 8123 4567 or company name' }));
+    const req = el('input', { type: 'checkbox', checked: !!f.req || f.key === 'name', disabled: f.key === 'name' }); req.onchange = () => { f.req = req.checked; gear.classList.toggle('on', !!active(f)); st.changed(); };
+    const max = bind(f, 'max', el('input', { type: 'number', min: 0, max: 300, value: f.max || '', placeholder: 'no limit', style: 'width:110px' }), v => +v || 0);
+    const opts = bind(f, 'opts', el('textarea', { rows: 3, placeholder: 'One choice per line. Leave empty for free text.' }));
+    opts.value = f.opts || '';
+    [def, max, opts].forEach(n => n.addEventListener('input', () => gear.classList.toggle('on', !!active(f))));
+    if (f.key !== 'name') panel.append(el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Who edits this?'), mode));
+    panel.append(el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Default value'), def, el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Used on every signature where this is left blank — handy for company-wide phone, website or address.')),
+      el('label', { class: 'chk' }, req, 'Required before they can copy their signature'),
+      el('div', { class: 'row2' }, el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Max characters'), max), el('div')),
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Choices (dropdown)'), opts));
+    if (f.key === 'email') { const dom = bind(f, 'domain', el('input', { type: 'text', value: f.domain || '', placeholder: 'acme.com, acme.com.au' })); dom.addEventListener('input', () => gear.classList.toggle('on', !!active(f))); panel.append(el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Only allow these email domains'), dom)); }
+    return el('div', {}, el('div', { class: 'frow' }, cb, lab, let_, mv, gear), panel);
   };
   const move = (f, dir) => {
     const idxs = d.fields.map((x, i) => contactKeys.includes(x.key) ? i : -1).filter(i => i >= 0);
@@ -988,11 +1193,13 @@ function fieldsEditor(st, rebuild) {
     const a = idxs[pos], b = idxs[to]; [d.fields[a], d.fields[b]] = [d.fields[b], d.fields[a]]; st.changed(); rebuild();
   };
   wrap.append(el('div', { class: 'lbl' }, 'Identity'));
-  d.fields.filter(f => !contactKeys.includes(f.key)).forEach(f => wrap.append(row(f, 0, false)));
+  d.fields.filter(f => !contactKeys.includes(f.key)).forEach(f => wrap.append(row(f, false)));
   wrap.append(el('div', { class: 'lbl', style: 'margin-top:10px' }, 'Contact lines'));
-  d.fields.filter(f => contactKeys.includes(f.key)).forEach(f => wrap.append(row(f, 0, true)));
+  d.fields.filter(f => contactKeys.includes(f.key)).forEach(f => wrap.append(row(f, true)));
+  wrap.append(el('div', { class: 'muted small', style: 'margin-top:8px' }, 'The ⚙ opens restrictions for a field. Highlighted ⚙ means a restriction or default is set. Restrictions are enforced by the server, not just the form.'));
   return wrap;
 }
+
 function socialsEditor(st, rebuild) {
   const wrap = el('div'), socials = () => st.design.socials;
   Object.keys(NETS).forEach(k => {
@@ -1023,8 +1230,8 @@ function socialsEditor(st, rebuild) {
 }
 
 function activityTab(st, id) {
-  const ACTIONS = { 'person.create': 'added a person', 'person.update': 'edited details', 'person.delete': 'removed a person', 'person.photo': 'changed a photo', 'person.revert': 'reverted an edit', 'person.restore': 'restored a person', 'design.update': 'changed the design', 'client.rename': 'renamed the client', 'client.slug': 'changed the link code', 'password.reset': 'reset the password', login: 'signed in', login_failed: 'failed to sign in' };
-  const fieldLabel = k => { const f = (st.design.fields || []).find(x => x.key === k); if (f) return f.label; if (k.startsWith('social_')) return (NETS[k.slice(7)] || k) + ' link'; return k; };
+  const ACTIONS = { 'person.create': 'added a person', 'person.update': 'edited details', 'person.delete': 'removed a person', 'person.photo': 'changed a photo', 'person.revert': 'reverted an edit', 'person.restore': 'restored a person', 'design.update': 'changed the design', 'client.rename': 'renamed the client', 'client.slug': 'changed the link code', 'password.reset': 'reset the password', login: 'signed in', login_failed: 'failed to sign in', 'people.import': 'imported people from CSV', 'person.lock': 'locked / unlocked a person', 'client.domain': 'changed the custom domain' };
+  const fieldLabel = k => { if (k === 'import') return 'Result'; if (k === 'locked') return 'Status'; if (k === 'domain') return 'Domain'; const f = (st.design.fields || []).find(x => x.key === k); if (f) return f.label; if (k.startsWith('social_')) return (NETS[k.slice(7)] || k) + ' link'; return k; };
   const pretty = k => k.replace(/\./g, ' › ');
   const q = { actor: '', logins: false }; let rows = [], more = false;
   const list = el('div', { class: 'card', style: 'padding:0;overflow:auto' });
@@ -1085,25 +1292,30 @@ function activityTab(st, id) {
 
 function accessTab(st, setDirty, id) {
   const d = st.design, c = mkCtl(st);
-  const url = () => location.origin + '/c/' + st.slug;
+  const url = () => portalUrl(st.slug, st.domain);
   const name = el('input', { type: 'text', value: st.name }); name.oninput = () => { st.name = name.value; st.changed(); };
-  const slug = el('input', { type: 'text', value: st.slug }); slug.oninput = () => { st.slug = slug.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); slug.value = st.slug; urlOut.textContent = url(); st.changed(); };
   const urlOut = el('div', { class: 'cred' }, url());
+  const slug = el('input', { type: 'text', value: st.slug, style: 'flex:1' }); slug.oninput = () => { st.slug = slug.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); slug.value = st.slug; urlOut.textContent = url(); st.changed(); };
+  const domain = el('input', { type: 'text', value: st.domain, placeholder: 'e.g. signatures.acme.com (optional)' }); domain.oninput = () => { st.domain = domain.value.trim().toLowerCase(); urlOut.textContent = url(); st.changed(); };
   const notes = el('textarea', { rows: 4, placeholder: 'Internal notes — never shown to the client' }); notes.value = st.notes; notes.oninput = () => { st.notes = notes.value; st.changed(); };
   const pnote = el('textarea', { rows: 3, placeholder: 'Optional message shown at the top of the client page' }); pnote.value = d.portalNote || ''; pnote.oninput = () => { d.portalNote = pnote.value; st.changed(); };
-  return el('div', { style: 'max-width:640px' },
-    el('div', { class: 'card', style: 'margin-bottom:16px' }, el('h3', { style: 'margin-bottom:12px' }, 'Client portal'),
+  const seats = el('input', { type: 'number', min: 0, value: d.perm.maxPeople || '', placeholder: 'unlimited', style: 'width:130px' }); seats.oninput = () => { d.perm.maxPeople = Math.max(0, +seats.value || 0); st.changed(); };
+  return el('div', { style: 'max-width:680px' },
+    el('div', { class: 'card', style: 'margin-bottom:16px' }, el('h3', { style: 'margin-bottom:12px' }, 'Client web address'),
       el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Client name'), name),
-      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Link code'), slug, el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Changing this breaks the link you already sent (save first).')),
-      urlOut,
-      el('div', { class: 'inl' }, el('button', { class: 'btn', onclick: () => copyText(url()) }, 'Copy link'), el('button', { class: 'btn', onclick: () => { if (st.dirty) toast('Save first so the portal shows your latest design'); else window.open(url(), '_blank'); } }, 'Open client view'),
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Clean URL'), el('div', { class: 'inl' }, el('span', { class: 'muted' }, location.host + '/'), slug), el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Letters, numbers and dashes. Changing it breaks any link you already sent — save first.')),
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Custom domain (optional)'), domain,
+        el('div', { class: 'muted small', style: 'margin-top:3px' }, 'To use your own address: in Railway open this service → Settings → Networking → Custom Domain, add it, create the CNAME record Railway shows, then enter the same domain here and save. The domain then opens this client’s page directly, and /admin is switched off on it.')),
+      el('div', { class: 'lbl' }, 'Link to send'), urlOut,
+      el('div', { class: 'inl' }, el('button', { class: 'btn', onclick: () => copyText(url()) }, 'Copy link'), el('button', { class: 'btn', onclick: () => { if (st.dirty) toast('Save first so the portal shows your latest changes'); else window.open('/' + st.slug, '_blank'); } }, 'Open client view'),
         el('button', { class: 'btn', onclick: async () => {
           if (!await confirmBox('Reset password?', 'The current password stops working immediately and clients are signed out.', 'Reset')) return;
-          try { const r = await api('POST', `/api/admin/clients/${id}/password`, {}); credsModal('New password', st.slug, r.password); } catch (e) { toast(e.message); }
+          try { const r = await api('POST', `/api/admin/clients/${id}/password`, {}); credsModal('New password', st.slug, r.password, null, st.domain); } catch (e) { toast(e.message); }
         } }, 'Reset password'))),
-    el('div', { class: 'card', style: 'margin-bottom:16px' }, el('h3', { style: 'margin-bottom:12px' }, 'What can the client do?'),
+    el('div', { class: 'card', style: 'margin-bottom:16px' }, el('h3', { style: 'margin-bottom:4px' }, 'What can the client do?'),
+      el('p', { class: 'muted small', style: 'margin:0 0 12px' }, 'Clients can never change the design, colours, logo or banner. Per-field rules (locked, required, choices, email domains) live in Design → Fields. Individual people can be locked in Signatures.'),
       c.check('Add new people', 'perm.add'), c.check('Remove people', 'perm.remove'), c.check('Upload their own photo', 'perm.photo'),
-      el('div', { class: 'muted small', style: 'margin-bottom:12px' }, 'Clients can never change the design, colours, logo or banner.'),
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Maximum signatures'), seats, el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Stops the client adding more people than this. Leave empty for unlimited.')),
       el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Message to client'), pnote)),
     el('div', { class: 'card', style: 'margin-bottom:16px' }, el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Internal notes'), notes)),
     el('div', { class: 'card' }, el('h3', { style: 'margin-bottom:8px' }, 'Danger zone'), el('p', { class: 'muted' }, 'Deleting a client removes their people and all hosted images. Signatures already installed in email will lose their images.'),
@@ -1154,7 +1366,10 @@ async function portalApp(slug) {
   const p = location.pathname;
   if (p.startsWith('/c/')) return portalMain(decodeURIComponent(p.split('/')[2] || ''));
   if (p.startsWith('/admin')) return adminMain();
-  location.replace('/admin');
+  const seg = p.split('/').filter(Boolean);
+  if (seg.length === 1) return portalMain(decodeURIComponent(seg[0]).toLowerCase());
+  // root: a custom domain opens its client's portal, otherwise go to the admin
+  api('GET', '/api/host').then(h => { if (h && h.slug) portalMain(h.slug); else location.replace('/admin'); }).catch(() => location.replace('/admin'));
 })();
 </script>
 </body>
