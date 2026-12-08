@@ -113,6 +113,7 @@ table.grid input{border:1px solid transparent;border-radius:6px;padding:6px 8px;
 table.grid input:hover{border-color:var(--line)}table.grid input:focus{background:#fff}
 table.grid input.miss{border-color:#fca5a5;background:#fff5f5}
 .av.sm{width:28px;height:28px;border-radius:50%;background:#e5e7eb center/cover}
+.pbtn.on{outline:2px solid var(--acc);outline-offset:2px;border-radius:8px}
 @media(max-width:900px){.split,.ws{grid-template-columns:1fr}.sticky{position:static}.ctl{max-height:none}}
 </style>
 </head>
@@ -188,9 +189,8 @@ function confirmBox(title, text, okLabel, danger) {
 const NETS = { linkedin: 'LinkedIn', facebook: 'Facebook', instagram: 'Instagram', x: 'X', youtube: 'YouTube', tiktok: 'TikTok', pinterest: 'Pinterest', whatsapp: 'WhatsApp' };
 const FONTS = [
   ['Arial, Helvetica, sans-serif', 'Arial'], ['Verdana, Geneva, sans-serif', 'Verdana'], ['Tahoma, Geneva, sans-serif', 'Tahoma'],
-  ["'Trebuchet MS', Helvetica, sans-serif", 'Trebuchet MS'], ["'Helvetica Neue', Helvetica, Arial, sans-serif", 'Helvetica Neue'],
-  ["Calibri, Arial, sans-serif", 'Calibri'], ["'Segoe UI', Arial, sans-serif", 'Segoe UI'],
-  ['Georgia, Times, serif', 'Georgia'], ["'Times New Roman', Times, serif", 'Times New Roman'], ["'Courier New', Courier, monospace", 'Courier New']
+  ["'Trebuchet MS', Helvetica, sans-serif", 'Trebuchet MS'], ['Helvetica, Arial, sans-serif', 'Helvetica'], ["'Lucida Sans Unicode', 'Lucida Grande', sans-serif", 'Lucida Sans'],
+  ['Georgia, Times, serif', 'Georgia'], ["'Times New Roman', Times, serif", 'Times New Roman'], ["Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif", 'Palatino'], ["'Courier New', Courier, monospace", 'Courier New']
 ];
 const FIELD_DEFS = [
   { key: 'name', label: 'Full name', group: 'id', on: true, fixed: true },
@@ -206,7 +206,7 @@ const FIELD_DEFS = [
   { key: 'extra2', label: 'Custom line 2', letter: '', group: 'contact', on: false }
 ];
 const DEFAULT_DESIGN = {
-  layout: 'classic', imageSlot: 'logo', logoWithPhoto: true, divider: true, dividerWidth: 1, gap: 16,
+  mode: 'builder', layout: 'classic', imageSlot: 'logo', logoWithPhoto: true, divider: true, dividerWidth: 1, gap: 16,
   font: FONTS[0][0], size: 13, nameSize: 17, underline: false, labels: 'letter', rowGap: 3,
   colors: { accent: '#e4572e', name: '#111111', text: '#444444', link: '#e4572e', label: '#e4572e', divider: '#d9d9d9', muted: '#8a8a8a' },
   logo: { id: '', w: 0, h: 0, width: 130, alt: '' },
@@ -233,6 +233,7 @@ function mergeDesign(saved) {
   sf.forEach(f => { const def = FIELD_DEFS.find(x => x.key === f.key); if (def && !seen[f.key]) { seen[f.key] = 1; out.push({ key: f.key, label: f.label || def.label, letter: f.letter == null ? (def.letter || '') : f.letter, on: f.key === 'name' ? true : !!f.on, mode: f.mode || 'edit', def: f.def || '', req: f.key === 'name' ? true : !!f.req, max: +f.max || 0, opts: f.opts || '', domain: f.domain || '' }); } });
   FIELD_DEFS.forEach(def => { if (!seen[def.key]) out.push({ key: def.key, label: def.label, letter: def.letter || '', on: def.on, mode: 'edit', def: '', req: def.key === 'name', max: 0, opts: '', domain: '' }); });
   d.fields = out;
+  if (!FONTS.some(f => f[0] === d.font)) d.font = fontFor(d.font);
   return d;
 }
 const SAMPLE = { name: 'Alex Morgan', title: 'Marketing Director', department: 'Brand & Growth', company: 'Example Co', phone: '+61 8 8123 4567', mobile: '0400 123 456', email: 'alex.morgan@example.com', website: 'www.example.com', address: 'Level 2, 123 Example St, Adelaide SA 5000', extra1: 'Mon – Thu', extra2: '' };
@@ -260,12 +261,13 @@ function autoDark(c) {
    ===================================================================== */
 function renderSignature(d, p, o) {
   o = o || {}; p = p || {};
+  if (d.mode === 'html' && d.tpl) return tplRender(d, p, o);
   const origin = o.origin || location.origin;
   const dk = d.dark && d.dark.on ? d.dark : null;
   const forceDark = !!(dk && o.forceDark);       // preview: bake dark colours inline
   const mq = !!(dk && !forceDark);               // output: light inline + dark @media overrides
   const colors = forceDark ? Object.assign({}, d.colors, dk.colors) : (d.colors || {});
-  const col = k => /^#[0-9a-f]{6}$/i.test(colors[k] || '') ? colors[k] : DEFAULT_DESIGN.colors[k];
+  const col = k => { const c = /^#[0-9a-f]{6}$/i.test(colors[k] || '') ? colors[k] : DEFAULT_DESIGN.colors[k]; return forceDark && k !== 'divider' ? ensureContrast(c, DARK_BG, k === 'muted' ? 3 : 4.5) : c; };
   const K = (...roles) => mq ? ` class="${roles.map(r => 'sig-' + r).join(' ')}"` : '';
   const S = Math.max(9, +d.size || 13), LH = Math.round(S * 1.5), NS = Math.max(S, +d.nameSize || 17);
   const base = `font-family:${d.font};font-size:${S}px;line-height:${LH}px;mso-line-height-rule:exactly;color:${col('text')};`;
@@ -422,7 +424,7 @@ function renderSignature(d, p, o) {
   let css = '';
   if (mq) {
     const dc = Object.assign({}, DEFAULT_DESIGN.dark.colors, dk.colors);
-    const ok = k => /^#[0-9a-f]{6}$/i.test(dc[k]) ? dc[k] : DEFAULT_DESIGN.dark.colors[k];
+    const ok = k => { const c = /^#[0-9a-f]{6}$/i.test(dc[k]) ? dc[k] : DEFAULT_DESIGN.dark.colors[k]; return k === 'divider' ? c : ensureContrast(c, DARK_BG, k === 'muted' ? 3 : 4.5); };
     const rules = pre => [
       `.sig-t{color:${ok('text')}!important}`, `.sig-n{color:${ok('name')}!important}`, `.sig-a{color:${ok('accent')}!important}`,
       `.sig-l{color:${ok('link')}!important}`, `.sig-lb{color:${ok('label')}!important}`, `.sig-d{color:${ok('divider')}!important}`,
@@ -432,6 +434,417 @@ function renderSignature(d, p, o) {
     css = `<style type="text/css">@media (prefers-color-scheme:dark){${rules('')}}${rules('[data-ogsc] ')}</style>`;
   }
   return css + T(closing + body + bannerRow + disc, '');
+}
+
+/* =====================================================================
+   HTML templates: upload any signature HTML -> sanitised, inlined, web-safe, with {{field}} tokens
+   ===================================================================== */
+const TPL_TAGS = new Set('table thead tbody tfoot tr td th a img br b strong i em u s span div p font hr ul ol li h1 h2 h3 h4 h5 h6 center small sup sub blockquote'.split(' '));
+const TPL_DROP = new Set('script style iframe object embed form input button select textarea link meta base video audio svg canvas noscript title head template'.split(' '));
+const TPL_ATTRS = new Set('style href src alt width height border cellpadding cellspacing bgcolor align valign colspan rowspan target color face size title role nowrap class'.split(' '));
+const TPL_ALIAS = { full_name: 'name', fullname: 'name', job_title: 'title', jobtitle: 'title', position: 'title', phone_number: 'phone', telephone: 'phone', tel: 'phone', mobile_phone: 'mobile', cell: 'mobile', email_address: 'email', company_name: 'company', url: 'website', web: 'website', photo_url: 'photo', image: 'photo' };
+const TPL_KEYS = FIELD_DEFS.map(f => f.key).concat(['photo', 'photo_round']);
+const NOT_COLOR = new Set(['none', 'solid', 'dashed', 'dotted', 'double', 'groove', 'ridge', 'inset', 'outset', 'hidden', 'inherit', 'initial', 'unset', 'transparent', 'currentcolor', 'auto', 'bold', 'normal', 'thin', 'medium', 'thick', 'collapse', 'separate', 'repeat', 'no', 'center', 'left', 'right', 'top', 'bottom', 'scroll', 'fixed', 'url', 'important']);
+const COLOR_PROP = /^(color|background(-color)?|border(-(top|right|bottom|left))?(-color)?|outline(-color)?)$/;
+const SERIF_HINT = /serif|georgia|times|garamond|palatino|baskerville|playfair|merriweather|lora|cambria|book|didot|bodoni/i;
+
+/* Fonts: only email-client-safe families. Anything else is mapped to the closest safe stack. */
+function fontFor(value) {
+  const first = String(value || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+  const hit = FONTS.find(f => f[0].split(',')[0].replace(/['"]/g, '').trim().toLowerCase() === first || f[1].toLowerCase() === first);
+  if (hit) return hit[0];
+  if (first === 'sans-serif') return FONTS[0][0];
+  if (first === 'serif') return FONTS[6][0];
+  if (first === 'monospace') return FONTS[9][0];
+  if (first === 'helvetica neue' || first === 'segoe ui' || first === 'calibri' || first === 'roboto' || first === 'open sans') return FONTS[0][0];
+  return SERIF_HINT.test(value) && !/sans/i.test(value) ? FONTS[6][0] : FONTS[0][0];
+}
+const isSafeFont = value => { const first = String(value || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase(); return FONTS.some(f => f[0].split(',')[0].replace(/['"]/g, '').trim().toLowerCase() === first) || ['sans-serif', 'serif', 'monospace', 'times', 'courier', 'helvetica'].includes(first); };
+
+/* Colours: always a solid 6-digit hex. Names, rgb(), hsl(), 3-digit hex and semi-transparent colours are converted. */
+let _cx = null;
+function toHex(v) {
+  v = String(v == null ? '' : v).trim().toLowerCase(); if (!v || /^(transparent|inherit|initial|unset|currentcolor|none)$/.test(v)) return null;
+  if (/^#[0-9a-f]{6}$/.test(v)) return v;
+  if (/^#[0-9a-f]{3}$/.test(v)) return '#' + v.slice(1).split('').map(x => x + x).join('');
+  if (/^#[0-9a-f]{8}$/.test(v)) { const a = parseInt(v.slice(7), 16) / 255; return rgb2hex(hex2rgb(v.slice(0, 7)).map(x => x * a + 255 * (1 - a))); }
+  _cx = _cx || document.createElement('canvas').getContext('2d');
+  _cx.fillStyle = '#010203'; _cx.fillStyle = v; const r = _cx.fillStyle;
+  if (r === '#010203' && v !== '#010203') return null;
+  if (r[0] === '#') return r;
+  const m = r.match(/rgba?\(([^)]+)\)/); if (!m) return null;
+  const p = m[1].split(',').map(parseFloat), a = p[3] == null ? 1 : p[3];
+  if (a === 0) return null;
+  return rgb2hex([0, 1, 2].map(i => p[i] * a + 255 * (1 - a)));
+}
+function fixColors(value, found) {
+  return value.replace(/#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)|\b[a-z]+\b/gi, m => {
+    const lm = m.toLowerCase(); if (/^[a-z]+$/.test(lm) && NOT_COLOR.has(lm)) return m;
+    const h = toHex(m); if (!h) return m; found.push(h); return h;
+  });
+}
+function darkFor(role, hex) {
+  const l = lum(hex);
+  if (role === 'b') return l > .55 ? DARK_BG : (l < .12 ? hex : hex);
+  if (role === 'r') return l > .45 ? '#4a4f58' : ensureContrast(hex, DARK_BG, 3);
+  return l < .04 ? '#ffffff' : ensureContrast(hex, DARK_BG, 4.5);
+}
+
+/* Inline <style> rules so the signature survives email clients that drop stylesheets. */
+async function tplInlineCss(raw) {
+  const f = document.createElement('iframe');
+  f.setAttribute('sandbox', 'allow-same-origin'); f.style.cssText = 'position:fixed;left:-9999px;top:0;width:700px;height:10px;visibility:hidden';
+  document.body.append(f);
+  try {
+    await new Promise(r => { f.onload = r; f.srcdoc = raw; });
+    const doc = f.contentDocument, all = Array.from(doc.querySelectorAll('*'));
+    all.forEach(n => { n.__inl = new Set(Array.from(n.style)); });
+    Array.from(doc.styleSheets).forEach(sh => {
+      let rules; try { rules = sh.cssRules; } catch (e) { return; }
+      Array.from(rules).forEach(r => {
+        if (r.type !== 1) return;
+        let nodes; try { nodes = doc.querySelectorAll(r.selectorText); } catch (e) { return; }
+        nodes.forEach(n => Array.from(r.style).forEach(pn => { if (!n.__inl.has(pn)) n.style.setProperty(pn, r.style.getPropertyValue(pn), r.style.getPropertyPriority(pn)); }));
+      });
+    });
+    return doc.body.innerHTML;
+  } finally { f.remove(); }
+}
+
+function tplTokens(html) { const used = new Set(); String(html).replace(/\{\{\s*(?:href:)?(\w+)\s*\}\}/g, (m, k) => { used.add(k); return m; }); return used; }
+
+/* raw HTML -> { tpl:{html,colors}, used:Set, warnings:[] }.  `prev` keeps previously chosen dark colours. */
+async function tplImport(raw, prev) {
+  raw = String(raw || '').trim(); if (!raw) throw new Error('Paste or upload some HTML first');
+  if (raw.length > 300000) throw new Error('That HTML is too large (limit about 300 KB)');
+  const warn = [];
+  if (/<script[\s>]/i.test(raw)) warn.push('Scripts were removed.');
+  let inlined = /<style[\s>]/i.test(raw) ? await tplInlineCss(raw) : null;
+  const doc = new DOMParser().parseFromString(inlined == null ? raw : '<body>' + inlined + '</body>', 'text/html'), body = doc.body;
+  let removedBg = 0, fontsFixed = 0, colorsFixed = 0, badImg = 0, offsite = 0;
+  const walk = node => {
+    Array.from(node.childNodes).forEach(ch => {
+      if (ch.nodeType === 8) { ch.remove(); return; }
+      if (ch.nodeType !== 1) return;
+      const tag = ch.tagName.toLowerCase();
+      if (TPL_DROP.has(tag)) { ch.remove(); return; }
+      if (!TPL_TAGS.has(tag)) { walk(ch); while (ch.firstChild) ch.parentNode.insertBefore(ch.firstChild, ch); ch.remove(); return; }
+      Array.from(ch.attributes).forEach(a => { if (!TPL_ATTRS.has(a.name) || a.name.startsWith('on')) ch.removeAttribute(a.name); });
+      ch.removeAttribute('class');
+      ['href', 'src'].forEach(an => {
+        const v = (ch.getAttribute(an) || '').trim(); if (!v) return;
+        if (/^\{\{/.test(v) || /^#/.test(v)) return;
+        if (an === 'href' && /^(https?:|mailto:|tel:)/i.test(v)) return;
+        if (an === 'src' && /^https?:\/\//i.test(v)) return;
+        if (an === 'src' && /^data:image\//i.test(v)) { badImg++; return; }
+        if (an === 'src') badImg++;
+        ch.removeAttribute(an);
+      });
+      walk(ch);
+    });
+  };
+  walk(body);
+  // styles, colours, fonts
+  const roleOf = prop => /^color$/.test(prop) ? 'c' : /^background/.test(prop) ? 'b' : 'r';
+  body.querySelectorAll('*').forEach(e => {
+    const roles = {};
+    let s = e.getAttribute('style') || '';
+    if (/url\(/i.test(s)) { s = s.replace(/url\([^)]*\)/gi, ''); removedBg++; }
+    const out = [];
+    s.split(';').forEach(d => {
+      const i = d.indexOf(':'); if (i < 0) return;
+      const prop = d.slice(0, i).trim().toLowerCase(); let val = d.slice(i + 1).replace(/!important/gi, '').trim(); if (!prop || !val) return;
+      if (prop === 'position' || (prop === 'display' && /flex|grid/.test(val)) || /^(transform|filter|animation|transition|box-shadow|text-shadow)$/.test(prop)) return;
+      if (/gradient\(/i.test(val)) { removedBg++; return; }
+      if (prop === 'font-family') { if (!isSafeFont(val)) { val = fontFor(val); fontsFixed++; } else val = fontFor(val); }
+      else if (prop === 'background-image') return;
+      else if (COLOR_PROP.test(prop)) { const f = []; const nv = fixColors(val, f); if (nv !== val) colorsFixed++; val = nv; if (f.length && !roles[roleOf(prop)]) roles[roleOf(prop)] = f[0]; }
+      out.push(prop + ':' + val);
+    });
+    if (out.length) e.setAttribute('style', out.join(';') + ';'); else e.removeAttribute('style');
+    const bg = e.getAttribute('bgcolor'); if (bg) { const h = toHex(bg); if (h) { e.setAttribute('bgcolor', h); if (!roles.b) roles.b = h; } else e.removeAttribute('bgcolor'); }
+    if (e.tagName === 'FONT') {
+      const c = e.getAttribute('color'); if (c) { const h = toHex(c); if (h) { e.setAttribute('color', h); if (!roles.c) roles.c = h; } else e.removeAttribute('color'); }
+      const fc = e.getAttribute('face'); if (fc) { if (!isSafeFont(fc)) fontsFixed++; e.setAttribute('face', fontFor(fc).replace(/'/g, '')); }
+    }
+    e.__roles = roles;
+  });
+  // colour table + class hooks (for the dark-mode version)
+  const table = [], idx = {}, old = {}; ((prev && prev.colors) || []).forEach(c => { old[c.role + c.hex] = c.dark; });
+  body.querySelectorAll('*').forEach(e => {
+    Object.keys(e.__roles || {}).forEach(role => {
+      const hex = e.__roles[role], key = role + hex;
+      if (!(key in idx)) { idx[key] = table.length; table.push({ id: role + table.length, role, hex, dark: old[key] || darkFor(role, hex) }); }
+      e.classList.add('sd-' + table[idx[key]].id);
+    });
+  });
+  let html = body.innerHTML.replace(/\{\{\s*(?:(href):)?(\w+)\s*\}\}/g, (m, h, k) => '{{' + (h ? 'href:' : '') + (TPL_ALIAS[k.toLowerCase()] || k) + '}}');
+  const used = tplTokens(html);
+  const unknown = Array.from(used).filter(k => !TPL_KEYS.includes(k) && k !== 'origin');
+  if (fontsFixed) warn.push(fontsFixed + ' non-web-safe font setting' + (fontsFixed > 1 ? 's were' : ' was') + ' replaced with Arial/Georgia equivalents.');
+  if (colorsFixed) warn.push(colorsFixed + ' colour value' + (colorsFixed > 1 ? 's were' : ' was') + ' converted to solid hex colours.');
+  if (removedBg) warn.push('Background images / gradients / effects were removed (email apps ignore them).');
+  if (badImg) warn.push(badImg + ' image' + (badImg > 1 ? 's use' : ' uses') + ' a relative path or embedded data and may not show in email. Upload hosted versions under “Images”.');
+  if (unknown.length) warn.push('Unknown fields left as-is: ' + unknown.map(k => '{{' + k + '}}').join(', ') + '.');
+  return { tpl: { html, colors: table }, used, warnings: warn };
+}
+
+/* Which fields does this template use? Sets on-flags + photo slot on the design. */
+function tplSync(d) {
+  const used = tplTokens((d.tpl && d.tpl.html) || '');
+  (d.fields || []).forEach(f => { f.on = f.key === 'name' ? true : used.has(f.key); });
+  d.imageSlot = used.has('photo') || used.has('photo_round') ? 'photo' : 'none';
+}
+
+/* ---------- template renderer ---------- */
+function tplRender(d, p, o) {
+  o = o || {}; p = p || {};
+  const origin = o.origin || location.origin, t = d.tpl || { html: '', colors: [] };
+  const dk = d.dark && d.dark.on ? d.dark : null, forceDark = !!(dk && o.forceDark), mq = !!(dk && !forceDark);
+  const doc = new DOMParser().parseFromString('<body>' + (t.html || '') + '</body>', 'text/html'), body = doc.body;
+  body.querySelectorAll('script,iframe,object,embed,style,link,meta,form').forEach(n => n.remove());
+  body.querySelectorAll('*').forEach(n => Array.from(n.attributes).forEach(a => { if (/^on/i.test(a.name) || (/^(href|src)$/i.test(a.name) && /^\s*(javascript|vbscript):/i.test(a.value))) n.removeAttribute(a.name); }));
+  const fieldCfg = {}; (d.fields || []).forEach(f => fieldCfg[f.key] = f);
+  const val = k => {
+    if (k !== 'name' && !(fieldCfg[k] && fieldCfg[k].on)) return '';
+    let v = String(p[k] || '').trim();
+    if (!v) v = String((fieldCfg[k] && fieldCfg[k].def) || '').trim();
+    if (!v && o.sample && SAMPLE[k]) v = SAMPLE[k];
+    return v;
+  };
+  const safeUrl = u => { u = String(u || '').trim(); if (!u) return ''; if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u; return /^https?:\/\//i.test(u) ? u : ''; };
+  const photoUrl = k => { const id = k === 'photo_round' ? (p.photoRound || p.photo) : (p.photo || p.photoRound); return id ? origin + '/i/' + id : (o.placeholder ? PLACEHOLDER : ''); };
+  const hrefFor = k => { const v = val(k); if (!v) return ''; if (k === 'phone' || k === 'mobile') return 'tel:' + v.replace(/[^\d+]/g, ''); if (k === 'email') return 'mailto:' + v; return safeUrl(v); };
+  const blocks = new Map(), touched = new Set();
+  const note = (node, empty) => {
+    const b = (node.nodeType === 1 ? node : node.parentElement); const blk = b && b.closest('tr,p,li,div,h1,h2,h3,h4,h5,h6,blockquote'); if (!blk) return;
+    const r = blocks.get(blk) || { n: 0, f: 0 }; r.n++; if (!empty) r.f++; blocks.set(blk, r);
+  };
+  // text tokens
+  const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT), texts = []; while (walker.nextNode()) texts.push(walker.currentNode);
+  texts.forEach(n => {
+    if (!/\{\{/.test(n.nodeValue)) return;
+    let any = false, full = false;
+    const single = n.nodeValue.trim().match(/^\{\{\s*(\w+)\s*\}\}$/);
+    if (single && TPL_KEYS.includes(single[1]) && /\n/.test(val(single[1]))) {
+      const parts = val(single[1]).split(/\n/), frag = doc.createDocumentFragment();
+      parts.forEach((s, i) => { if (i) frag.append(doc.createElement('br')); frag.append(doc.createTextNode(s)); });
+      note(n, false); n.replaceWith(frag); return;
+    }
+    n.nodeValue = n.nodeValue.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => { if (!TPL_KEYS.includes(k)) return m; any = true; const v = val(k); if (v) full = true; return v; });
+    if (any) note(n, !full);
+  });
+  // attribute tokens
+  body.querySelectorAll('*').forEach(e => {
+    Array.from(e.attributes).forEach(a => {
+      if (!/\{\{/.test(a.value)) return;
+      if (e.tagName === 'IMG' && a.name === 'src') {
+        const m = a.value.match(/\{\{\s*(photo|photo_round)\s*\}\}/);
+        if (m) {
+          const u = photoUrl(m[1]);
+          if (u) { e.setAttribute('src', u); if (u === PLACEHOLDER && !e.getAttribute('alt')) e.setAttribute('alt', ''); return; }
+          const td = e.closest('td'); if (td && !td.textContent.trim() && td.querySelectorAll('img').length === 1) { touched.add(td.parentElement); td.remove(); } else { touched.add(e.parentElement); e.remove(); }
+          return;
+        }
+      }
+      let v = a.value.replace(/\{\{\s*origin\s*\}\}/g, origin);
+      const h = v.match(/^\{\{\s*href:(\w+)\s*\}\}$/);
+      if (h) { const u = hrefFor(h[1]); if (u) e.setAttribute(a.name, u); else e.removeAttribute(a.name); note(e, !u); return; }
+      v = v.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => TPL_KEYS.includes(k) ? val(k) : m);
+      e.setAttribute(a.name, v);
+    });
+  });
+  blocks.forEach((r, b) => { if (r.n > 0 && r.f === 0 && b.isConnected) { touched.add(b.parentElement); b.remove(); } });
+  touched.forEach(par => { let x = par; while (x && x !== body && /^(TR|TBODY|TABLE|TD|DIV|P)$/.test(x.tagName) && !x.textContent.trim() && !x.querySelector('img,hr')) { const up = x.parentElement; if (/^(TR|TBODY|TABLE)$/.test(x.tagName)) { x.remove(); x = up; } else break; } });
+  // dark mode
+  const byId = {}; (t.colors || []).forEach(c => { byId[c.id] = c; });
+  const darkOf = c => /^#[0-9a-f]{6}$/i.test(c.dark) ? (c.role === 'c' ? ensureContrast(c.dark, DARK_BG, 4.5) : c.dark) : darkFor(c.role, c.hex);
+  let css = '';
+  if (forceDark) {
+    body.querySelectorAll('[class*="sd-"]').forEach(e => Array.from(e.classList).forEach(cl => {
+      const c = byId[cl.slice(3)]; if (!c) return; const dv = darkOf(c);
+      if (c.role === 'c') { e.style.color = dv; if (e.hasAttribute('color')) e.setAttribute('color', dv); }
+      else if (c.role === 'b') { e.style.backgroundColor = dv; if (e.hasAttribute('bgcolor')) e.setAttribute('bgcolor', dv); }
+      else e.style.borderColor = dv;
+    }));
+  } else if (mq && (t.colors || []).length) {
+    const rules = pre => (t.colors || []).map(c => `${pre}.sd-${c.id}{${c.role === 'c' ? 'color' : c.role === 'b' ? 'background-color' : 'border-color'}:${darkOf(c)}!important}`).join('');
+    css = `<style type="text/css">@media (prefers-color-scheme:dark){${rules('')}}${rules('[data-ogsc] ')}</style>`;
+  }
+  if (!forceDark) body.querySelectorAll('[class]').forEach(e => { const k = Array.from(e.classList).filter(c => /^sd-/.test(c)); e.className = mq ? k.join(' ') : ''; if (!e.className) e.removeAttribute('class'); });
+  return css + body.innerHTML;
+}
+
+/* ---------- guess a field from a text snippet ---------- */
+function guessField(s) {
+  s = s.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return 'email';
+  if (/^(https?:\/\/|www\.)\S+$/i.test(s) || /^[\w-]+(\.[\w-]+)*\.(com|net|org|io|co|au|nz|uk|us|ca|biz)(\.[a-z]{2})?\/?$/i.test(s)) return 'website';
+  if (/^\+?[\d\s().-]{7,}$/.test(s) && s.replace(/\D/g, '').length >= 7) return 'phone';
+  return '';
+}
+
+/* ---------- mapper: turn real text into {{fields}} ---------- */
+function tplMapper(st, rebuild) {
+  const d = st.design, html0 = d.tpl.html;
+  const doc = new DOMParser().parseFromString('<body>' + html0 + '</body>', 'text/html');
+  const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT), nodes = []; while (w.nextNode()) if (w.currentNode.nodeValue.trim()) nodes.push(w.currentNode);
+  const imgs = Array.from(doc.body.querySelectorAll('img'));
+  const fieldOpts = [['', '— keep as text —']].concat(FIELD_DEFS.map(f => [f.key, f.label]));
+  const wrap = el('div');
+  const rows = nodes.slice(0, 80).map((n, i) => {
+    const raw = n.nodeValue.trim(), hasTok = /\{\{/.test(raw);
+    const inp = el('input', { type: 'text', value: raw, style: 'flex:1;min-width:0' });
+    const sel = el('select', { style: 'width:150px' }, fieldOpts.map(([v, l]) => el('option', { value: v }, l)));
+    if (!hasTok) { const g = guessField(raw) || (i === 0 && !guessField(raw) ? 'name' : ''); sel.value = g; }
+    wrap.append(el('div', { class: 'inl', style: 'margin-bottom:5px;gap:6px' }, inp, sel));
+    return { n, inp, sel, hasTok };
+  });
+  const imgRows = imgs.map(im => {
+    const src = im.getAttribute('src') || '';
+    const sel = el('select', { style: 'width:190px' }, [['', 'Keep this image'], ['photo', 'Person’s photo (square)'], ['photo_round', 'Person’s photo (round, pre-cropped)']].map(([v, l]) => el('option', { value: v }, l)));
+    const m = src.match(/^\{\{(photo|photo_round)\}\}$/); if (m) sel.value = m[1];
+    wrap.append(el('div', { class: 'inl', style: 'margin-bottom:5px;gap:6px' }, el('span', { class: 'muted small', style: 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, '🖼 ' + (src.length > 60 ? src.slice(0, 57) + '…' : src || '(no source)')), sel));
+    return { im, sel };
+  });
+  const apply = () => {
+    rows.forEach(r => {
+      const key = r.sel.value; let text = r.inp.value;
+      if (key) text = '{{' + key + '}}';
+      if (text !== r.n.nodeValue.trim()) { const m = r.n.nodeValue.match(/^(\s*)[\s\S]*?(\s*)$/); r.n.nodeValue = m[1] + text + m[2]; }
+      if (key && ['email', 'phone', 'mobile', 'website'].includes(key)) {
+        let a = r.n.parentElement && r.n.parentElement.closest('a');
+        if (!a && r.n.parentElement) { a = doc.createElement('a'); a.setAttribute('style', 'color:inherit;text-decoration:none;'); r.n.parentNode.insertBefore(a, r.n); a.append(r.n); }
+        if (a) a.setAttribute('href', '{{href:' + key + '}}');
+      }
+    });
+    imgRows.forEach(r => { if (r.sel.value) r.im.setAttribute('src', '{{' + r.sel.value + '}}'); });
+    d.tpl.html = doc.body.innerHTML; tplSync(d); st.changed(false, true); rebuild(); toast('Fields applied');
+  };
+  return el('div', {},
+    el('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Each line of text in your HTML is listed. Pick which field it should become — or type {{name}}, {{title}}, {{phone}} etc. into the box yourself (e.g. “T: {{phone}}”). Lines left as text stay the same on every signature.'),
+    nodes.length > 80 ? el('div', { class: 'muted small' }, 'Showing the first 80 text lines.') : null,
+    wrap, el('button', { class: 'btn pri sm', onclick: apply }, 'Apply'));
+}
+
+/* ---------- template editor panel (design tab, HTML mode) ---------- */
+function templatePanel(st, rebuild, refresh, warnings) {
+  const d = st.design, card = el('div', { class: 'card quick' });
+  card.append(el('div', { class: 'inl', style: 'margin-bottom:8px' }, el('h3', { style: 'flex:1' }, 'Your HTML template'),
+    el('button', { class: 'btn sm', onclick: () => openTemplateChooser(st, true) }, 'Change template')));
+  const used = Array.from(tplTokens(d.tpl.html)).filter(k => TPL_KEYS.includes(k));
+  card.append(el('div', { class: 'muted small', style: 'margin-bottom:8px' }, used.length ? 'Fields in use: ' + used.map(k => '{{' + k + '}}').join(' ') : 'No fields yet — open “Match text to fields” below so each person’s details fill the template.'));
+  (warnings || []).forEach(w => card.append(el('div', { class: 'note small', style: 'margin:0 0 6px' }, w)));
+  const fontSel = el('select', {}, el('option', { value: '' }, 'Set one font for the whole template…'), FONTS.map(f => el('option', { value: f[0] }, f[1])));
+  fontSel.onchange = () => {
+    if (!fontSel.value) return;
+    const doc = new DOMParser().parseFromString('<body>' + d.tpl.html + '</body>', 'text/html');
+    doc.body.querySelectorAll('[style*="font-family"]').forEach(e => { e.style.fontFamily = fontSel.value; });
+    doc.body.querySelectorAll('font[face]').forEach(e => e.setAttribute('face', fontSel.value.replace(/'/g, '')));
+    doc.body.querySelectorAll('table,td,div,p,span,a').forEach(e => { if (e.style.fontFamily) e.style.fontFamily = fontSel.value; });
+    d.tpl.html = doc.body.innerHTML; st.changed(false, true); fontSel.value = ''; refresh(); toast('Font updated');
+  };
+  card.append(el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Font'), fontSel, el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Only fonts that exist on Windows, Mac, iOS and Android are offered. Anything else in your HTML was swapped on upload.')));
+  const raw = el('textarea', { rows: 10, style: 'font-family:ui-monospace,Menlo,monospace;font-size:12px' }); raw.value = d.tpl.html;
+  const applyRaw = el('button', { class: 'btn sm', onclick: async () => {
+    try { const r = await tplImport(raw.value, d.tpl); d.tpl = r.tpl; tplSync(d); st.tplWarnings = r.warnings; st.changed(false, true); rebuild(); refresh(); toast('Template updated'); } catch (e) { toast(e.message); }
+  } }, 'Clean & apply');
+  const imgBox = el('div'); const imgList = Array.from(new DOMParser().parseFromString('<body>' + d.tpl.html + '</body>', 'text/html').body.querySelectorAll('img'));
+  imgList.forEach((im, i) => {
+    const src = im.getAttribute('src') || '', tok = /^\{\{/.test(src), hosted = /^https?:\/\//i.test(src), bad = !tok && !hosted;
+    const fi = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif', class: 'hide', onchange: async e => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      try {
+        const { blob } = await prepDesignImage(f, 700); const r = await api('POST', `/api/admin/clients/${st.id}/images?kind=asset`, blob);
+        const doc = new DOMParser().parseFromString('<body>' + d.tpl.html + '</body>', 'text/html'); const target = doc.body.querySelectorAll('img')[i];
+        target.setAttribute('src', '{{origin}}/i/' + r.id); d.tpl.html = doc.body.innerHTML; st.changed(false, true); rebuild(); refresh();
+      } catch (er) { toast(er.message); }
+    } });
+    imgBox.append(el('div', { class: 'inl', style: 'margin-bottom:5px;gap:6px' }, el('span', { class: 'small', style: 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:' + (bad ? 'var(--bad)' : 'inherit') }, (bad ? '⚠ ' : '🖼 ') + (tok ? src : src.slice(0, 70) || '(no source)')), el('button', { class: 'btn sm', onclick: () => fi.click() }, 'Upload hosted copy'), fi));
+  });
+  card.append(section('Match text to fields', !used.length, tplMapper(st, rebuild)));
+  card.append(section('Images', false, imgList.length ? imgBox : el('div', { class: 'muted small' }, 'No images in this template.'), el('div', { class: 'muted small' }, 'Images must be reachable on the public internet (PNG, JPG or GIF). Upload hosted copies if they point to your computer.')));
+  card.append(section('Edit HTML', false, raw, el('div', { style: 'margin-top:6px' }, applyRaw), el('div', { class: 'muted small', style: 'margin-top:4px' }, 'Available fields: ' + TPL_KEYS.map(k => '{{' + k + '}}').join(' ') + '. For links use href="{{href:email}}", {{href:phone}}, {{href:website}}. A line disappears automatically when all its fields are empty.')));
+  return card;
+}
+
+function templateDarkPanel(st, rebuild, refresh) {
+  const d = st.design, c = mkCtl(st), t = d.tpl;
+  const rows = (t.colors || []).map(col => {
+    const pk = el('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(col.dark) ? col.dark : '#000000' }), tx = el('input', { type: 'text', value: col.dark, style: 'width:92px', maxlength: 24 });
+    const set = h => { col.dark = h; pk.value = h; tx.value = h; st.changed(); };
+    pk.oninput = () => set(pk.value);
+    tx.onchange = () => { const h = toHex(tx.value); if (h) set(h); else tx.value = col.dark; };
+    const ratio = col.role === 'c' ? contrast(col.dark, DARK_BG) : 0;
+    return el('div', { class: 'inl', style: 'margin-bottom:6px;gap:8px' },
+      el('span', { style: `width:22px;height:22px;border-radius:4px;border:1px solid var(--line);background:${col.hex}` }),
+      el('span', { class: 'small', style: 'width:78px' }, { c: 'Text', b: 'Background', r: 'Border' }[col.role] + ' ' + col.hex), '→', pk, tx,
+      col.role === 'c' ? el('span', { class: 'small', style: 'color:' + (ratio >= 4.5 ? 'var(--ok)' : 'var(--bad)') }, ratio >= 4.5 ? '✓' : 'low') : null);
+  });
+  return section('Dark mode', false,
+    el('div', { class: 'muted small', style: 'margin-bottom:10px' }, 'Every colour in your template gets a dark-mode equivalent (solid hex only — no transparency). Text is forced to stay readable on a dark background.'),
+    c.check('Include a dark-mode version', 'dark.on', () => { st.changed(false, true); rebuild(); refresh(); }),
+    d.dark.on ? [
+      el('div', { style: 'margin:8px 0' }, el('button', { class: 'btn sm', onclick: () => { t.colors.forEach(x => { x.dark = darkFor(x.role, x.hex); }); st.changed(false, true); rebuild(); } }, 'Auto-generate all')),
+      rows,
+      el('div', { class: 'muted small' }, 'Applies in Apple Mail, iOS Mail, Outlook.com and Outlook for Mac. It only travels with Copy HTML / Download .html — a normal “Copy signature” paste keeps the light design.')
+    ] : null);
+}
+
+/* ---------- chooser: upload HTML, or start from a ready-made template ---------- */
+function templateChooser(opts) {
+  // returns { node, getPick() }  — getPick resolves to {mode:'html', tpl, used, warnings} | {mode:'builder', preset, brand}
+  const state = { kind: 'html', preset: PRESETS[0].id };
+  const area = el('textarea', { rows: 7, placeholder: 'Paste your signature HTML here — or choose a .html file', style: 'font-family:ui-monospace,Menlo,monospace;font-size:12px' });
+  const fi = el('input', { type: 'file', accept: '.html,.htm,.txt,text/html', class: 'hide', onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (f) { area.value = await f.text(); fname.textContent = f.name; } } });
+  const fname = el('span', { class: 'muted small' }, '');
+  const brandPk = el('input', { type: 'color', value: '#e4572e' });
+  const htmlBox = el('div', {}, el('div', { class: 'inl', style: 'margin-bottom:6px' }, el('button', { class: 'btn sm', onclick: () => fi.click() }, 'Choose .html file'), fname, fi), area,
+    el('div', { class: 'muted small', style: 'margin-top:4px' }, 'Export your existing signature from any generator or email app. We’ll clean it up, inline the CSS, swap any non-web-safe fonts and colours, then you match each line to a field (name, title, phone…).'));
+  const grid = el('div', { class: 'presets' });
+  const thumbs = {};
+  const sel = () => PRESETS.forEach(p => thumbs[p.id].parentElement.classList.toggle('on', state.preset === p.id));
+  PRESETS.forEach(pr => { const t = el('div', { class: 'thumb' }); thumbs[pr.id] = t; grid.append(el('button', { class: 'pbtn', onclick: () => { state.preset = pr.id; sel(); } }, t, el('span', {}, pr.name))); });
+  const paintThumbs = () => PRESETS.forEach(pr => { const dd = deepMerge(clone(DEFAULT_DESIGN), pr.patch(brandPk.value)); thumbs[pr.id].innerHTML = renderSignature(dd, SAMPLE, { origin: location.origin, sample: true, placeholder: true }); });
+  brandPk.oninput = paintThumbs;
+  const presetBox = el('div', { class: 'hide' }, grid, el('div', { class: 'inl', style: 'margin-top:8px' }, el('label', { class: 'lbl', style: 'margin:0' }, 'Brand colour'), brandPk), el('div', { class: 'muted small', style: 'margin-top:4px' }, 'Ready-made templates are fully editable afterwards — layout, colours, fonts, logo, social icons, dark mode.'));
+  const seg = el('div', { class: 'seg', style: 'margin-bottom:10px' });
+  const paintSeg = () => { seg.innerHTML = ''; [['html', 'Upload HTML'], ['builder', 'Ready-made template']].forEach(([k, l]) => seg.append(el('button', { class: state.kind === k ? 'on' : '', onclick: () => { state.kind = k; paintSeg(); htmlBox.classList.toggle('hide', k !== 'html'); presetBox.classList.toggle('hide', k !== 'builder'); if (k === 'builder') { paintThumbs(); sel(); } } }, l))); };
+  paintSeg();
+  return {
+    node: el('div', {}, seg, htmlBox, presetBox),
+    getPick: async () => {
+      if (state.kind === 'builder') return { mode: 'builder', preset: PRESETS.find(p => p.id === state.preset), brand: brandPk.value };
+      const r = await tplImport(area.value); return { mode: 'html', tpl: r.tpl, used: r.used, warnings: r.warnings };
+    }
+  };
+}
+function applyPick(design, pick) {
+  if (pick.mode === 'builder') {
+    const base = clone(DEFAULT_DESIGN); const keep = { perm: design.perm, portalNote: design.portalNote, fields: design.fields, logo: design.logo, banner: design.banner, socials: design.socials, closing: design.closing, disclaimer: design.disclaimer, dark: design.dark };
+    const dd = deepMerge(base, pick.preset.patch(pick.brand)); dd.mode = 'builder'; dd.tpl = undefined;
+    ['perm', 'portalNote', 'logo', 'banner', 'socials', 'closing', 'disclaimer'].forEach(k => { if (keep[k] !== undefined) dd[k] = keep[k]; });
+    if (keep.fields) dd.fields = keep.fields;
+    dd.imageSlot = design.imageSlot && design.imageSlot !== 'none' ? design.imageSlot : 'logo';
+    dd.dark = keep.dark || dd.dark; if (dd.dark.on) dd.dark.colors = autoDark(dd.colors);
+    delete dd.tpl; return dd;
+  }
+  const dd = clone(design); dd.mode = 'html'; dd.tpl = pick.tpl; tplSync(dd); return dd;
+}
+function openTemplateChooser(st, replacing) {
+  const ch = templateChooser(); const err = el('div', { class: 'err' });
+  modal((box, close) => {
+    box.style.maxWidth = '720px';
+    box.append(el('h2', {}, replacing ? 'Change template' : 'Choose a template'), replacing ? el('p', { class: 'muted small' }, 'Your people, logo, field rules and settings are kept. Only the design of the signature changes.') : null, ch.node, err,
+      el('div', { class: 'acts' }, el('button', { class: 'btn', onclick: close }, 'Cancel'), el('button', { class: 'btn pri', onclick: async () => {
+        try {
+          const pick = await ch.getPick();
+          st.design = applyPick(st.design, pick); st.tplWarnings = pick.warnings || [];
+          st.hist = []; st.last = clone(st.design); st.changed(true); close();
+          st.reopenDesign && st.reopenDesign();
+        } catch (e) { err.textContent = e.message; }
+      } }, 'Use this template')));
+  });
 }
 
 function fullDoc(html) {
@@ -858,23 +1271,27 @@ async function newClientModal() {
   const clients = await api('GET', '/api/admin/clients');
   const name = el('input', { type: 'text', placeholder: 'e.g. Acme Plumbing', autofocus: true });
   const slug = el('input', { type: 'text', placeholder: 'auto from name', style: 'flex:1' });
-  const from = el('select', {}, el('option', { value: '' }, 'Start from scratch'), clients.map(c => el('option', { value: c.id }, 'Copy design & rules from ' + c.name)));
+  const from = el('select', {}, el('option', { value: '' }, 'Use the template chosen above'), clients.map(c => el('option', { value: c.id }, 'Copy design & rules from ' + c.name)));
   const err = el('div', { class: 'err' });
+  const ch = templateChooser();
   slug.oninput = () => { slug.value = slug.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); };
   modal((box, close) => {
+    box.style.maxWidth = '720px';
     box.append(el('h2', {}, 'New client'), el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Client name'), name),
-      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Web address (optional)'), el('div', { class: 'inl' }, el('span', { class: 'muted' }, location.host + '/'), slug), el('div', { class: 'muted small', style: 'margin-top:3px' }, 'Clients sign in with a password at this address.')),
-      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Design'), from), err,
+      el('div', { class: 'fld' }, el('label', { class: 'lbl' }, 'Web address (optional)'), el('div', { class: 'inl' }, el('span', { class: 'muted' }, location.host + '/'), slug)),
+      el('div', { class: 'lbl' }, 'How do you want to set up the signature?'), ch.node,
+      el('div', { class: 'fld', style: 'margin-top:12px' }, from), err,
       el('div', { class: 'acts' }, el('button', { class: 'btn', onclick: close }, 'Cancel'), el('button', { class: 'btn pri', onclick: async () => {
         if (!name.value.trim()) { err.textContent = 'Enter a name'; return; }
         try {
-          let design = clone(DEFAULT_DESIGN);
+          let design = clone(DEFAULT_DESIGN), warn = [];
           if (from.value) {
             const src = await api('GET', '/api/admin/clients/' + from.value);
             design = mergeDesign(src.design); design.logo.id = ''; design.logo.w = design.logo.h = 0; design.banner.id = ''; design.banner.on = false; design.banner.w = design.banner.h = 0;
             design.dark.logo = { id: '', w: 0, h: 0 }; Object.values(design.socials.items).forEach(i => { i.iconId = ''; }); design.socials.custom = [];
-          }
+          } else { const pick = await ch.getPick(); design = applyPick(design, pick); warn = pick.warnings || []; }
           const r = await api('POST', '/api/admin/clients', { name: name.value.trim(), slug: slug.value.trim() || undefined, design });
+          window.__pendingWarn = warn;
           close(); credsModal('Client created', r.slug, r.password, () => adminClient(r.id));
         } catch (e) { err.textContent = e.message; }
       } }, 'Create')));
@@ -918,6 +1335,8 @@ async function adminClient(id) {
   }
   app.append(topbar(el('div', { class: 'inl' }, dirtyTag, saveBtn)),
     el('div', { class: 'wrap', style: 'padding-bottom:0' }, el('div', { class: 'inl', style: 'margin-bottom:10px' }, el('button', { class: 'btn sm', onclick: back }, '← Clients'), el('h2', {}, st.name)), tabs), body);
+  st.reopenDesign = () => { renderTabs(); renderBody(); };
+  if (window.__pendingWarn) { st.tplWarnings = window.__pendingWarn; window.__pendingWarn = null; }
   setDirty(false); renderTabs(); renderBody();
 }
 
@@ -961,11 +1380,12 @@ function mkCtl(st) {
       const cur = () => getP(st.design, path) || '';
       const isHex = v => /^#[0-9a-f]{6}$/i.test(v);
       const c = el('input', { type: 'color', value: isHex(cur()) ? cur() : '#000000' });
-      const t = el('input', { type: 'text', value: cur(), style: 'width:92px', maxlength: 7 });
+      const t = el('input', { type: 'text', value: cur(), style: 'width:92px', maxlength: 24, title: 'Hex, rgb() or a colour name — saved as solid hex' });
       const hint = el('span', { class: 'small' });
       const paint = () => { if (!against || !isHex(cur())) { hint.textContent = ''; return; } const r = contrast(cur(), against); hint.textContent = r >= 4.5 ? '✓ readable' : `⚠ low contrast (${r.toFixed(1)}:1)`; hint.style.color = r >= 4.5 ? 'var(--ok)' : 'var(--bad)'; };
       c.oninput = () => { t.value = c.value; setP(st.design, path, c.value); paint(); fire(); };
       t.oninput = () => { if (isHex(t.value)) { c.value = t.value; setP(st.design, path, t.value); paint(); fire(); } else if (t.value === '' && path === 'socials.bg') { setP(st.design, path, ''); fire(); } };
+      t.onchange = () => { const h = toHex(t.value); if (h) { t.value = h; c.value = h; setP(st.design, path, h); paint(); fire(); } else t.value = cur(); };
       paint();
       (st.syncers || (st.syncers = [])).push(() => { t.value = cur(); if (isHex(cur())) c.value = cur(); paint(); });
       return wrap(label, el('div', { class: 'inl' }, c, t, hint));
@@ -1013,7 +1433,7 @@ const PRESETS = [
   { id: 'bold', name: 'Bold', patch: b => ({ layout: 'classic', divider: true, dividerWidth: 4, font: FONTS[4][0], size: 13, nameSize: 21, labels: 'letter', rowGap: 3, underline: false, colors: { accent: b, link: '#222222', label: b, name: '#0d0d0d', text: '#333333', divider: b }, socials: { style: 'circle' }, photo: { shape: 'round' } }) },
   { id: 'minimal', name: 'Minimal', patch: b => ({ layout: 'compact', divider: false, font: FONTS[0][0], size: 12, nameSize: 15, labels: 'none', rowGap: 2, underline: false, colors: { accent: b, link: '#555555', label: b, name: '#111111', text: '#555555', divider: '#c9c9c9' }, socials: { style: 'text' } }) },
   { id: 'corporate', name: 'Corporate', patch: b => ({ layout: 'classic', divider: true, dividerWidth: 1, font: FONTS[1][0], size: 12, nameSize: 16, labels: 'word', rowGap: 4, underline: false, colors: { accent: b, link: b, label: '#6b7280', name: '#1f2937', text: '#4b5563', divider: '#cbd5e1' }, socials: { style: 'rounded' }, photo: { shape: 'square' } }) },
-  { id: 'editorial', name: 'Editorial', patch: b => ({ layout: 'stacked', divider: true, dividerWidth: 1, font: FONTS[7][0], size: 14, nameSize: 22, labels: 'none', rowGap: 3, underline: true, colors: { accent: b, link: '#222222', label: b, name: '#111111', text: '#444444', divider: '#222222' }, socials: { style: 'text' } }) },
+  { id: 'editorial', name: 'Editorial', patch: b => ({ layout: 'stacked', divider: true, dividerWidth: 1, font: FONTS[6][0], size: 14, nameSize: 22, labels: 'none', rowGap: 3, underline: true, colors: { accent: b, link: '#222222', label: b, name: '#111111', text: '#444444', divider: '#222222' }, socials: { style: 'text' } }) },
   { id: 'friendly', name: 'Friendly', patch: b => ({ layout: 'classic', divider: false, font: FONTS[3][0], size: 13, nameSize: 18, labels: 'letter', rowGap: 4, underline: false, colors: { accent: b, link: b, label: b, name: '#222222', text: '#4a4a4a', divider: '#e0e0e0' }, socials: { style: 'circle', size: 28 }, photo: { shape: 'round' } }) }
 ];
 
@@ -1085,6 +1505,12 @@ function designTab(st) {
     const keepScroll = ctl.scrollTop, d = st.design;
     st.syncers = [];
     ctl.innerHTML = '';
+    if (d.mode === 'html' && d.tpl) {
+      ctl.append(templatePanel(st, build, refresh, st.tplWarnings),
+        section('Fields & restrictions', false, el('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Choose what clients can fill in and set rules for each field.'), fieldsEditor(st, build)),
+        templateDarkPanel(st, build, refresh));
+      ctl.scrollTop = keepScroll; return;
+    }
     // ----- quick design
     const grid = el('div', { class: 'presets' });
     PRESETS.forEach(pr => {
@@ -1098,7 +1524,7 @@ function designTab(st) {
     ctl.append(el('div', { class: 'card quick' },
       el('div', { class: 'inl', style: 'margin-bottom:10px' }, el('h3', { style: 'flex:1' }, 'Start here'),
         el('button', { class: 'btn sm', title: 'Try a random combination', onclick: shuffle }, '🎲 Surprise me'),
-        el('button', { class: 'btn sm', onclick: undo }, '↶ Undo')),
+        el('button', { class: 'btn sm', onclick: undo }, '↶ Undo'), el('button', { class: 'btn sm', onclick: () => openTemplateChooser(st, true) }, 'Change template')),
       grid,
       c.wrap('Brand colour', el('div', { class: 'inl' }, pk, hex, el('span', { class: 'muted small' }, 'sets accent, links and icons')), null),
       imageUploader(st, 'logo', 'Logo', 'logo', 700, 'PNG with a transparent background works best.'),
